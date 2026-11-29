@@ -5,8 +5,10 @@
 SIM ?= icarus
 FST ?= -fst # Use more efficient FST format
 TOPLEVEL_LANG ?= verilog
-SRC_DIR = $(PWD)/../src
-PROJECT_SOURCES = project.v
+SRC_DIR := $(abspath $(dir $(lastword $(MAKEFILE_LIST)))/../src)
+ROOT_DIR := $(abspath $(dir $(lastword $(MAKEFILE_LIST)))/..)
+PROJECT_SOURCES = project.v host_spi.v pio_engine.v
+export PYTHONPATH := $(ROOT_DIR):$(PYTHONPATH)
 
 ifneq ($(GATES),yes)
 

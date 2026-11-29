@@ -1,42 +1,46 @@
-![](../../workflows/gds/badge.svg) ![](../../workflows/docs/badge.svg) ![](../../workflows/test/badge.svg) ![](../../workflows/fpga/badge.svg)
+![](../../workflows/gds/badge.svg) ![](../../workflows/docs/badge.svg) ![](../../workflows/test/badge.svg)
 
-# Tiny Tapeout Verilog Project Template
+# Programmable Protocol Emulator
 
-- [Read the documentation for project](docs/info.md)
+An end-to-end provisional candidate for the Jane Street Protocol Emulator ASIC
+Competition, built from the Tiny Tapeout IHP CMOS5L Verilog template.
 
-## What is Tiny Tapeout?
+- a 32-bit LSB-first host SPI interface reloads programs after fabrication;
+- a provisional 16-bit PIO-like engine controls all eight bidirectional pins;
+- 64 instruction words, four-byte TX/RX FIFOs, shifting, loops, sampling,
+  masked waits and timeout reporting support serial-protocol workloads;
+- reset and halt leave every protocol pin high impedance;
+- independent Python models and cocotb compare execution cycle by cycle;
+- independent UART, SPI and clock-stretching I2C observers verify the emitted
+  RTL-level protocol behavior.
 
-Tiny Tapeout is an educational project that aims to make it easier and cheaper than ever to get your digital and analog designs manufactured on a real chip.
+See [the project documentation](docs/info.md) for the instruction encoding and
+pinout.
 
-To learn more and get started, visit https://tinytapeout.com.
+The [competition brief and engineering plan](JANE_STREET_PROTOCOL_EMULATOR.md)
+records the official constraints, judging implications, architecture options,
+Frostbite-derived process, verification plan and submission checklist.
 
-## Set up your Verilog project
+The executable [architecture exploration workflow](architecture/README.md)
+contains the cycle model, search and held-out workload registry, quantitative
+evaluator, model tests and versioned experiment log.
 
-1. Add your Verilog files to the `src` folder.
-2. Edit the [info.yaml](info.yaml) and update information about your project, paying special attention to the `source_files` and `top_module` properties. If you are upgrading an existing Tiny Tapeout project, check out our [online info.yaml migration tool](https://tinytapeout.github.io/tt-yaml-upgrade-tool/).
-3. Edit [docs/info.md](docs/info.md) and add a description of your project.
-4. Adapt the testbench to your design. See [test/README.md](test/README.md) for more information.
+The [host software](software/README.md) is the shared authority for instruction
+and SPI-command encoding. It includes transport-neutral loading helpers and
+UART, SPI mode-0 and I2C example workloads. The ISA remains provisional until
+IHP physical measurements and held-out protocol evaluation are complete.
 
-The GitHub action will automatically build the ASIC files using [LibreLane](https://www.zerotoasiccourse.com/terminology/librelane/).
+## Run the prototype
 
-## Enable GitHub actions to build the results page
+```sh
+uv venv --python 3.13 .venv
+uv pip install --python .venv/bin/python -r test/requirements.txt
+PATH="$PWD/.venv/bin:$PATH" make test
+```
 
-- [Enabling GitHub Pages](https://tinytapeout.com/faq/#my-github-action-is-failing-on-the-pages-part)
+The Python 3.13 environment is intentional: cocotb 2.0.1 supports Python up
+to 3.13. The local `.venv` is ignored by Git.
 
-## Resources
-
-- [FAQ](https://tinytapeout.com/faq/)
-- [Digital design lessons](https://tinytapeout.com/digital_design/)
-- [Learn how semiconductors work](https://tinytapeout.com/siliwiz/)
-- [Join the community](https://tinytapeout.com/discord)
-- [Build your design locally](https://www.tinytapeout.com/guides/local-hardening/)
-
-## What next?
-
-- [Submit your design to the next shuttle](https://app.tinytapeout.com/).
-- Edit [this README](README.md) and explain your design, how it works, and how to test it.
-- Share your project on your social network of choice:
-  - LinkedIn [#tinytapeout](https://www.linkedin.com/search/results/content/?keywords=%23tinytapeout) [@TinyTapeout](https://www.linkedin.com/company/100708654/)
-  - Mastodon [#tinytapeout](https://chaos.social/tags/tinytapeout) [@matthewvenn](https://chaos.social/@matthewvenn)
-  - X (formerly Twitter) [#tinytapeout](https://twitter.com/hashtag/tinytapeout) [@tinytapeout](https://twitter.com/tinytapeout)
-  - Bluesky [@tinytapeout.com](https://bsky.app/profile/tinytapeout.com)
+The production `src/config.json` remains unmodified from the current template.
+The project uses the required IHP CMOS5L template `main` branch and an 8x4
+competition allocation.

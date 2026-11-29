@@ -1,20 +1,76 @@
-<!---
-
-This file is used to generate your project datasheet. Please fill in the information below and delete any unused
-sections.
-
-You can also include images in this folder and reference them in the markdown. Each image must be less than
-512 kb in size, and the combined size of all images must be less than 1 MB.
--->
-
 ## How it works
 
-Explain how your project works
+The design is a programmable, cycle-deterministic protocol engine. A
+receive-only host SPI interface loads a 64-word instruction memory, supplies
+TX bytes, starts execution and selects one of four parallel responses. The PIO
+engine controls the value and output-enable of all eight bidirectional pins.
 
-## How to test
+Host SPI uses ui[0] as MOSI, ui[1] as active-low CS and ui[2] as SCLK. Frames
+are 32 bits, least-significant bit first. SCLK must remain slow enough to cross
+the three-stage synchronizer; the verified host uses SCLK at clk/8.
 
-Explain how to use your project
+| Command | Frame fields |
+|---|---|
+| 0 PROGRAM | [27:22] address, [21:6] 16-bit instruction |
+| 1 START | Start at instruction address zero |
+| 2 TX_PUSH | [7:0] byte |
+| 3 SELECT | [1:0] response selector |
+| 4 RX_POP | Remove the oldest received byte |
+
+## Instruction set
+
+Instructions use [15:12] for the opcode, [11:8] for duration minus one and
+[7:0] for an immediate value. Duration is therefore one through sixteen system
+clocks.
+
+| Opcode | Operation |
+|---:|---|
+| 0 | Set pin output values |
+| 1 | Set pin output enables |
+| 2 | Sample masked pin inputs |
+| 3 | Delay |
+| 4 | Jump |
+| 5 | Set expected input value |
+| 6 | Wait for masked input, optionally timing out |
+| 7 | Load one byte from the TX FIFO |
+| 8 | Shift one bit to a selected pin |
+| 9 | Shift one bit from a selected pin |
+| A | Push the shift register into the RX FIFO |
+| B | Set loop count |
+| C | Decrement loop count and jump while nonzero |
+| D | Clear timeout flag |
+| E | No operation |
+| F | Halt and release all protocol pins |
+
+The TX and RX FIFOs each hold four bytes. Loading a program stops execution and
+releases all pin output enables. START deterministically clears execution state
+but preserves FIFO contents.
+
+## Responses
+
+uo[7:0] carries the response selected by command 3:
+
+| Selector | Response |
+|---:|---|
+| 0 | status |
+| 1 | last masked input sample |
+| 2 | oldest RX FIFO byte |
+| 3 | six-bit program counter |
+
+Status is {running, halted, wait_timeout, tx_full, tx_empty, rx_full, rx_empty,
+zero}. After reset the status is 0x0A because both FIFOs are empty.
+
+## Verification
+
+Run PATH="$PWD/.venv/bin:$PATH" make test from the repository root. The suite
+checks the architecture and host-software contracts, compares standalone RTL
+against the independent cycle model, sends real SPI frames through the Tiny
+Tapeout top level, and independently decodes its UART, SPI mode-0 and
+clock-stretching I2C behavior.
 
 ## External hardware
 
-List external hardware used in your project (e.g. PMOD, LED display, etc), if any
+Open-drain buses such as I2C require pull-up resistors. Protocols with electrical
+standards outside CMOS logic levels, such as CAN, require an external
+transceiver. The host interface is receive-only SPI; responses are read in
+parallel on uo[7:0].

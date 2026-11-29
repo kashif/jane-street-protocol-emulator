@@ -1,5 +1,9 @@
 .DS_Store
 .idea
+.venv/
+__pycache__/
+*.py[cod]
+tt/
 *.vcd
 *.fst
 *.fst.hier
@@ -10,4 +14,6 @@ src/config_merged.json
 test/sim_build
 test/__pycache__/
 test/results.xml
+sim_build/
+results.xml
 test/gate_level_netlist.v

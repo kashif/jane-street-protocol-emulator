@@ -1,0 +1,97 @@
+# Architecture exploration workflow
+
+This directory is the executable architecture notebook. It keeps fast design
+exploration separate from RTL implementation while holding both to measurable,
+versioned contracts.
+
+The process is informed by Architect Labs' public
+[Frostbite](https://architectlabs.com/blog/frostbite) and
+[Redwood](https://architectlabs.com/blog/redwood) articles. We adopt their
+workload-driven, end-to-end iteration principles, not their proprietary tools,
+unreleased designs or performance claims.
+
+## Rules
+
+1. Search workloads may influence an architecture candidate.
+2. Held-out workloads remain registered but unimplemented until the ISA is
+   frozen.
+3. Every candidate needs a cycle-accurate model before substantial RTL.
+4. Every claimed improvement must include the same workload scorecard plus
+   mapped area and timing when RTL exists.
+5. Changes to instruction timing require model, RTL, tests and documentation
+   changes in the same review.
+6. Rejected ideas remain in the decision log with their measured reason.
+7. Protocol software is written before candidate RTL so hardware cost is tied
+   to visible software benefit.
+8. A candidate is not complete at model success: model, RTL, verification,
+   assembler, examples and physical measurements form one vertical slice.
+9. Results identify whether they are modeled, RTL measured, FPGA measured,
+   post-route or silicon measured.
+10. The target turnaround for a small architectural iteration is 48 hours;
+    reduce scope when an experiment cannot be regenerated and reverified in
+    that window.
+
+## Baseline
+
+`baseline-000` models the current six-bit prototype. Run:
+
+```sh
+python -m pytest -q architecture/tests
+python -m architecture.evaluate
+python -m architecture.evaluate --format json
+python -m architecture.compare
+```
+
+The evaluator verifies each executable search workload before reporting its
+program size, execution cycles, pin transitions and output-enabled cycles.
+Held-out workloads appear as `reserved` and cannot silently enter the search
+set.
+
+## Adding a candidate
+
+1. Copy the model behind a new candidate name; never redefine baseline results.
+2. Run the existing search workloads unchanged.
+3. Record the motivation and expected measurable improvement in an experiment
+   document before implementing RTL.
+4. Add mapped IHP cell area, routed frequency and memory implementation once
+   RTL exists.
+5. Keep the candidate only if it improves the stated objective without breaking
+   protocol correctness or reset/timing contracts.
+
+The first comparison, recorded in
+[`0001-pio-vs-event.md`](experiments/0001-pio-vs-event.md), rejects the initial
+32-bit event encoding: it nearly doubles program bits for only two saved cycles
+across the search corpus. The 16-bit PIO-like model is the provisional baseline;
+timed events remain eligible only as a narrower or capture-driven experiment.
+
+The next vertical slice, recorded in
+[`0002-host-software-vertical-slice.md`](experiments/0002-host-software-vertical-slice.md),
+uses one instruction and command encoding contract across host software, the
+architecture model and end-to-end SPI cocotb verification. Its example protocol
+programs remain workloads rather than proof that the provisional ISA is frozen.
+
+[`0003-independent-protocol-bfms.md`](experiments/0003-independent-protocol-bfms.md)
+then verifies those examples through the production RTL using independent UART,
+SPI mode-0 and clock-stretching I2C bus models. These remain RTL-simulation
+results rather than physical measurements.
+
+## End-to-end candidate gates
+
+Frostbite motivates workload search and held-out evaluation. Redwood adds the
+implementation discipline that prevents a promising model from drifting away
+from real software or physical hardware.
+
+Each serious candidate progresses through these gates:
+
+1. Protocol program or compiler experiment demonstrates the need.
+2. Cycle model passes all search workloads and invariants.
+3. RTL matches the model cycle by cycle.
+4. Directed, randomized and formal checks cover the changed behavior.
+5. Assembler, examples and documentation regenerate with the ISA.
+6. Synthesis reports mapped IHP area and critical timing paths.
+7. Place-and-route reports congestion, clock-tree cost and routed timing.
+8. FPGA or gate-level execution validates external behavior when practical.
+9. The decision log compares the candidate against an unchanged baseline.
+
+Use [the experiment template](experiments/TEMPLATE.md) for every architectural
+change intended to survive beyond a short spike.
