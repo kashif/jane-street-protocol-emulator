@@ -7,6 +7,7 @@ tt/
 *.vcd
 *.fst
 *.fst.hier
+abc.history
 runs
 tt_submission
 src/user_config.json

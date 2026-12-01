@@ -10,6 +10,8 @@ from software.protocol_engine import (
     disassemble_instruction,
     frame_bits_lsb_first,
     frame_bytes_lsb_first,
+    load_begin_frame,
+    load_commit_frame,
     program_frame,
     program_frames,
     rx_pop_frame,
@@ -38,6 +40,8 @@ def test_instruction_round_trip():
 def test_command_layout_matches_rtl_contract():
     assert program_frame(0x2A, 0xBEEF) == (0x2A << 22) | (0xBEEF << 6)
     assert start_frame() == Command.START << 28
+    assert load_begin_frame(64) == (Command.LOAD_BEGIN << 28) | 64
+    assert load_commit_frame() == Command.LOAD_COMMIT << 28
     assert tx_push_frame(0xA5) == (Command.TX_PUSH << 28) | 0xA5
     assert select_frame(Response.RX_DATA) == (Command.SELECT << 28) | 2
     assert rx_pop_frame() == Command.RX_POP << 28
@@ -60,7 +64,9 @@ def test_transport_neutral_host_emits_complete_sequence():
     host.start()
     host.rx_pop()
     assert sent == [
+        load_begin_frame(len(words)),
         *program_frames(words),
+        load_commit_frame(),
         tx_push_frame(0x96),
         select_frame(Response.STATUS),
         start_frame(),
@@ -152,7 +158,8 @@ def test_i2c_example_handles_released_clock_and_ack():
         (lambda: assemble_instruction("nop", duration=17), "duration"),
         (lambda: program_frame(64, 0), "address"),
         (lambda: tx_push_frame(256), "eight bits"),
-        (lambda: select_frame(4), "two bits"),
+        (lambda: select_frame(5), "unknown"),
+        (lambda: load_begin_frame(0), "length"),
     ),
 )
 def test_invalid_values_are_rejected(call, message):

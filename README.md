@@ -6,6 +6,7 @@ An end-to-end provisional candidate for the Jane Street Protocol Emulator ASIC
 Competition, built from the Tiny Tapeout IHP CMOS5L Verilog template.
 
 - a 32-bit LSB-first host SPI interface reloads programs after fabrication;
+- transactional loading prevents partial or out-of-order programs from running;
 - a provisional 16-bit PIO-like engine controls all eight bidirectional pins;
 - 64 instruction words, four-byte TX/RX FIFOs, shifting, loops, sampling,
   masked waits and timeout reporting support serial-protocol workloads;

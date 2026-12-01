@@ -20,3 +20,7 @@ Example:
 
 The send_frame callback is board-specific and receives one unsigned 32-bit
 integer.
+
+load_program sends LOAD_BEGIN, contiguous PROGRAM frames and LOAD_COMMIT as one
+logical transaction. The hardware ignores START until that transaction commits
+successfully.

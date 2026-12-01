@@ -39,6 +39,8 @@ class Command(IntEnum):
     TX_PUSH = 0x2
     SELECT = 0x3
     RX_POP = 0x4
+    LOAD_BEGIN = 0x5
+    LOAD_COMMIT = 0x6
 
 
 class Response(IntEnum):
@@ -46,6 +48,7 @@ class Response(IntEnum):
     SAMPLE = 1
     RX_DATA = 2
     PC = 3
+    LOADER = 4
 
 
 @dataclass(frozen=True)
@@ -84,6 +87,8 @@ def validate_program(words: Iterable[int]) -> list[int]:
     """Return a validated materialized program."""
 
     result = list(words)
+    if not result:
+        raise ValueError("program must contain at least one instruction")
     if len(result) > PROGRAM_WORDS:
         raise ValueError(f"program exceeds {PROGRAM_WORDS} words")
     if any(not 0 <= word <= 0xFFFF for word in result):
@@ -118,6 +123,16 @@ def start_frame() -> int:
     return encode_command(Command.START)
 
 
+def load_begin_frame(length: int) -> int:
+    if not 1 <= length <= PROGRAM_WORDS:
+        raise ValueError(f"program length must be in 1..{PROGRAM_WORDS}")
+    return encode_command(Command.LOAD_BEGIN, length)
+
+
+def load_commit_frame() -> int:
+    return encode_command(Command.LOAD_COMMIT)
+
+
 def tx_push_frame(value: int) -> int:
     if not 0 <= value <= 0xFF:
         raise ValueError("TX value must fit eight bits")
@@ -126,8 +141,8 @@ def tx_push_frame(value: int) -> int:
 
 def select_frame(response: Response | int) -> int:
     response_value = int(response)
-    if not 0 <= response_value <= 3:
-        raise ValueError("response selector must fit two bits")
+    if not 0 <= response_value <= int(Response.LOADER):
+        raise ValueError("unknown response selector")
     return encode_command(Command.SELECT, response_value)
 
 
@@ -160,8 +175,11 @@ class ProtocolEngineHost:
         self._send_frame = send_frame
 
     def load_program(self, words: Iterable[int]) -> None:
-        for frame in program_frames(words):
+        program = validate_program(words)
+        self._send_frame(load_begin_frame(len(program)))
+        for frame in program_frames(program):
             self._send_frame(frame)
+        self._send_frame(load_commit_frame())
 
     def start(self) -> None:
         self._send_frame(start_frame())

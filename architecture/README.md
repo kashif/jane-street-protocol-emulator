@@ -75,6 +75,17 @@ then verifies those examples through the production RTL using independent UART,
 SPI mode-0 and clock-stretching I2C bus models. These remain RTL-simulation
 results rather than physical measurements.
 
+[`0004-transactional-loader.md`](experiments/0004-transactional-loader.md)
+closes the partial-load execution gap with begin/commit framing, contiguous
+writes and committed program bounds. The single-bank mechanism is retained
+until a workload demonstrates that atomic live program swapping is worth a
+second memory bank.
+
+[`0005-host-boundaries-and-generic-synthesis.md`](experiments/0005-host-boundaries-and-generic-synthesis.md)
+adds FIFO boundary checks, asynchronous SPI phase/rate coverage and the first
+complete generic-synthesis baseline. It is the final gate before official IHP
+hardening, not a substitute for mapped area or routed timing.
+
 ## End-to-end candidate gates
 
 Frostbite motivates workload search and held-out evaluation. Redwood adds the

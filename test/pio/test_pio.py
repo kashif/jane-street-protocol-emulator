@@ -13,6 +13,8 @@ async def reset(dut):
     dut.prog_addr.value = 0
     dut.prog_data.value = 0
     dut.start.value = 0
+    dut.abort_execution.value = 0
+    dut.program_words.value = 64
     dut.pin_in.value = 0xFF
     dut.host_tx_we.value = 0
     dut.host_tx_data.value = 0

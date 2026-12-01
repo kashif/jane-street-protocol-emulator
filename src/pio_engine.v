@@ -8,6 +8,8 @@ module pio_engine (
     input  wire [5:0]  prog_addr,
     input  wire [15:0] prog_data,
     input  wire        start,
+    input  wire        abort_execution,
+    input  wire [6:0]  program_words,
     input  wire [7:0]  pin_in,
     input  wire        host_tx_we,
     input  wire [7:0]  host_tx_data,
@@ -64,6 +66,7 @@ module pio_engine (
     wire [3:0] delay = instruction[11:8];
     wire [7:0] immediate = instruction[7:0];
     wire wait_matches = ((pin_in & immediate) == (expect_value & immediate));
+    wire pc_out_of_range = ({1'b0, pc} >= program_words);
     wire engine_ready = running && (hold_count == 0);
     wire tx_push = host_tx_we && !tx_full;
     wire tx_pop = engine_ready && (opcode == OP_LOAD_TX) && !tx_empty;
@@ -128,6 +131,13 @@ module pio_engine (
             running <= 0;
             halted <= 0;
             wait_timeout <= 0;
+        end else if (abort_execution) begin
+            running <= 0;
+            halted <= 0;
+            pin_oe <= 0;
+            hold_count <= 0;
+            sample_pending <= 0;
+            wait_active <= 0;
         end else if (prog_we) begin
             imem[prog_addr] <= prog_data;
             running <= 0;
@@ -151,7 +161,14 @@ module pio_engine (
             running <= 1;
             halted <= 0;
         end else if (running) begin
-            if (hold_count != 0) begin
+            if (pc_out_of_range) begin
+                running <= 0;
+                halted <= 1;
+                pin_oe <= 0;
+                hold_count <= 0;
+                sample_pending <= 0;
+                wait_active <= 0;
+            end else if (hold_count != 0) begin
                 hold_count <= hold_count - 1'b1;
                 if (hold_count == 1) begin
                     if (sample_pending)

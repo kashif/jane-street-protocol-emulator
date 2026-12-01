@@ -5,13 +5,22 @@
 
 import cocotb
 from cocotb.clock import Clock
-from cocotb.triggers import ClockCycles, FallingEdge, ReadOnly, RisingEdge, with_timeout
+from cocotb.triggers import (
+    ClockCycles,
+    FallingEdge,
+    ReadOnly,
+    RisingEdge,
+    Timer,
+    with_timeout,
+)
 
 from architecture.pio_isa import OPCODES, instruction
 from architecture.pio_machine import PioMachine
 from software.examples import i2c_write, spi_mode0_tx, uart_tx
 from software.protocol_engine import (
     Response,
+    load_begin_frame,
+    load_commit_frame,
     program_frame,
     rx_pop_frame,
     select_frame,
@@ -83,10 +92,32 @@ async def spi_partial_frame(dut, frame, bit_count):
     await ClockCycles(dut.clk, 5)
 
 
+async def spi_frame_timed(dut, frame, *, half_period_ns, phase_ns):
+    """Send a frame with asynchronous host timing."""
+
+    await Timer(phase_ns, unit="ns")
+    set_spi(dut, cs=0)
+    await Timer(80, unit="ns")
+    for bit_index in range(32):
+        bit = (frame >> bit_index) & 1
+        set_spi(dut, mosi=bit, cs=0, sclk=0)
+        await Timer(half_period_ns, unit="ns")
+        set_spi(dut, mosi=bit, cs=0, sclk=1)
+        if bit_index == 31:
+            await with_timeout(RisingEdge(dut.user_project.frame_valid), 2, "us")
+            await FallingEdge(dut.clk)
+            set_spi(dut)
+            await ClockCycles(dut.clk, 4)
+            return
+        await Timer(half_period_ns, unit="ns")
+
+
 async def load_program(dut, words):
-    assert len(words) <= 64
+    assert 1 <= len(words) <= 64
+    await spi_frame(dut, load_begin_frame(len(words)))
     for address, word in enumerate(words):
         await spi_frame(dut, program_frame(address, word))
+    await spi_frame(dut, load_commit_frame())
 
 
 async def start_aligned(dut, model):
@@ -122,6 +153,11 @@ def status_for(state):
     )
 
 
+async def read_response(dut, response):
+    await spi_frame(dut, select_frame(response))
+    return int(dut.uo_out.value)
+
+
 @cocotb.test()
 async def test_reset_and_incomplete_spi_frame_are_safe(dut):
     cocotb.start_soon(Clock(dut.clk, 20, unit="ns").start())
@@ -136,6 +172,145 @@ async def test_reset_and_incomplete_spi_frame_are_safe(dut):
     assert int(dut.uio_out.value) == 0
     assert int(dut.uio_oe.value) == 0
     assert int(dut.uo_out.value) == 0x0A
+
+
+@cocotb.test()
+async def test_transactional_loader_rejects_unsafe_start_and_bad_writes(dut):
+    cocotb.start_soon(Clock(dut.clk, 20, unit="ns").start())
+    await reset(dut)
+
+    # START is inert until a complete program has been committed.
+    await spi_frame(dut, start_frame())
+    assert not (int(dut.uo_out.value) & 0x80)
+    assert await read_response(dut, Response.LOADER) == 0
+
+    # A partial load cannot be started or committed.
+    await spi_frame(dut, load_begin_frame(2))
+    await spi_frame(dut, program_frame(0, instruction("nop")))
+    await spi_frame(dut, start_frame())
+    assert await read_response(dut, Response.STATUS) == 0x0A
+    await spi_frame(dut, load_commit_frame())
+    assert await read_response(dut, Response.LOADER) == 0x80
+
+    # Out-of-order and duplicate addresses poison the current transaction.
+    await spi_frame(dut, load_begin_frame(2))
+    await spi_frame(dut, program_frame(1, instruction("halt")))
+    await spi_frame(dut, load_commit_frame())
+    assert await read_response(dut, Response.LOADER) == 0x80
+
+    await spi_frame(dut, load_begin_frame(2))
+    await spi_frame(dut, program_frame(0, instruction("nop")))
+    await spi_frame(dut, program_frame(0, instruction("halt")))
+    await spi_frame(dut, load_commit_frame())
+    assert await read_response(dut, Response.LOADER) == 0x80
+
+    # A committed program cannot fall through its declared length into stale
+    # instruction memory.
+    await load_program(dut, [instruction("set_oe", 0xFF)])
+    assert await read_response(dut, Response.LOADER) == 0x20
+    await spi_frame(dut, select_frame(Response.STATUS))
+    await start_example(dut)
+    await ClockCycles(dut.clk, 2)
+    await ReadOnly()
+    assert int(dut.uo_out.value) & 0x40
+    assert not (int(dut.uo_out.value) & 0x80)
+    assert int(dut.uio_oe.value) == 0
+
+
+@cocotb.test()
+async def test_load_begin_aborts_execution_and_reset_clears_loader(dut):
+    cocotb.start_soon(Clock(dut.clk, 20, unit="ns").start())
+    await reset(dut)
+
+    looping_program = [
+        instruction("set_oe", 0xFF),
+        instruction("jump", 1),
+    ]
+    await load_program(dut, looping_program)
+    assert await read_response(dut, Response.LOADER) == 0x20
+    await spi_frame(dut, select_frame(Response.STATUS))
+    await start_example(dut)
+    await ClockCycles(dut.clk, 4)
+    await ReadOnly()
+    assert int(dut.uo_out.value) & 0x80
+    assert int(dut.uio_oe.value) == 0xFF
+    await FallingEdge(dut.clk)
+
+    # Beginning a replacement load invalidates the old program immediately
+    # when the command is accepted and releases every protocol pin.
+    await spi_frame(dut, load_begin_frame(1))
+    assert not (int(dut.uo_out.value) & 0x80)
+    assert int(dut.uio_oe.value) == 0
+    assert await read_response(dut, Response.LOADER) == 0x40
+
+    await reset(dut)
+    assert int(dut.uio_oe.value) == 0
+    assert await read_response(dut, Response.LOADER) == 0
+
+
+@cocotb.test()
+async def test_fifo_full_empty_and_overflow_behavior(dut):
+    cocotb.start_soon(Clock(dut.clk, 20, unit="ns").start())
+    await reset(dut)
+
+    transfer_program = []
+    for _ in range(4):
+        transfer_program.extend((instruction("load_tx"), instruction("push_rx")))
+    transfer_program.append(instruction("halt"))
+    await load_program(dut, transfer_program)
+
+    for value in (0x10, 0x20, 0x30, 0x40, 0x50):
+        await spi_frame(dut, tx_push_frame(value))
+    status = await read_response(dut, Response.STATUS)
+    assert status & 0x10
+    assert not (status & 0x08)
+
+    await start_example(dut)
+    for _ in range(32):
+        await RisingEdge(dut.clk)
+        await ReadOnly()
+        if int(dut.uo_out.value) & 0x40:
+            break
+        await FallingEdge(dut.clk)
+    else:
+        raise AssertionError("FIFO transfer program did not halt")
+    await FallingEdge(dut.clk)
+
+    status = int(dut.uo_out.value)
+    assert status & 0x08
+    assert status & 0x04
+    for expected in (0x10, 0x20, 0x30, 0x40):
+        assert await read_response(dut, Response.RX_DATA) == expected
+        await spi_frame(dut, rx_pop_frame())
+
+    # The fifth TX write and an RX pop on empty are both ignored.
+    await spi_frame(dut, rx_pop_frame())
+    status = await read_response(dut, Response.STATUS)
+    assert status & 0x02
+    assert not (status & 0x04)
+
+
+@cocotb.test()
+async def test_host_spi_accepts_supported_rates_and_phases(dut):
+    cocotb.start_soon(Clock(dut.clk, 20, unit="ns").start())
+    await reset(dut)
+
+    frames = (
+        (load_begin_frame(1), 60, 1),
+        (program_frame(0, instruction("jump", 0)), 80, 7),
+        (load_commit_frame(), 100, 13),
+    )
+    for frame, half_period_ns, phase_ns in frames:
+        await spi_frame_timed(
+            dut,
+            frame,
+            half_period_ns=half_period_ns,
+            phase_ns=phase_ns,
+        )
+    assert await read_response(dut, Response.LOADER) == 0x20
+    await spi_frame(dut, select_frame(Response.STATUS))
+    await spi_frame_timed(dut, start_frame(), half_period_ns=60, phase_ns=11)
+    assert int(dut.uo_out.value) & 0x80
 
 
 @cocotb.test()

@@ -8,6 +8,8 @@ module pio_tb;
     reg [5:0] prog_addr;
     reg [15:0] prog_data;
     reg start;
+    reg abort_execution;
+    reg [6:0] program_words;
     reg [7:0] pin_in;
     reg host_tx_we;
     reg [7:0] host_tx_data;
@@ -30,7 +32,8 @@ module pio_tb;
     pio_engine dut (
         .clk(clk), .rst_n(rst_n),
         .prog_we(prog_we), .prog_addr(prog_addr), .prog_data(prog_data),
-        .start(start), .pin_in(pin_in),
+        .start(start), .abort_execution(abort_execution), .pin_in(pin_in),
+        .program_words(program_words),
         .host_tx_we(host_tx_we), .host_tx_data(host_tx_data),
         .host_rx_pop(host_rx_pop), .host_rx_data(host_rx_data),
         .tx_empty(tx_empty), .tx_full(tx_full),
