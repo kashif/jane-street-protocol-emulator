@@ -51,7 +51,7 @@ module tt_um_kashif_protocol_emulator (
     wire [7:0] pin_oe;
     wire [7:0] sample_data;
     wire [7:0] host_rx_data;
-    wire [5:0] pc;
+    wire [6:0] pc;
     wire running, halted, wait_timeout;
     wire tx_empty, tx_full, rx_empty, rx_full;
 
@@ -129,7 +129,7 @@ module tt_um_kashif_protocol_emulator (
     assign uo_out = (response_select == 3'd0) ? status :
                     (response_select == 3'd1) ? sample_data :
                     (response_select == 3'd2) ? host_rx_data :
-                    (response_select == 3'd3) ? {2'b0, pc} :
+                    (response_select == 3'd3) ? {1'b0, pc} :
                     (response_select == 3'd4) ? loader_status :
                                                 8'd0;
     assign uio_out = pin_out;

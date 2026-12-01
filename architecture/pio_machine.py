@@ -32,6 +32,7 @@ class PioMachine:
         self.reset()
 
     def reset(self) -> None:
+        self.program_words = 0
         self.pc = 0
         self.pin_out = 0
         self.pin_oe = 0
@@ -55,6 +56,7 @@ class PioMachine:
             raise ValueError("program exceeds 64 words")
         self.imem = [OPCODES["halt"] << 12] * self.PROGRAM_WORDS
         self.imem[: len(words)] = words
+        self.program_words = len(words)
 
     def start(self) -> None:
         self.pc = 0
@@ -94,13 +96,19 @@ class PioMachine:
         if not self.running:
             return self.snapshot()
 
+        if self.pc >= self.program_words:
+            self.running = False
+            self.halted = True
+            self.pin_oe = 0
+            return self.snapshot()
+
         if self.hold_count:
             self.hold_count -= 1
             if self.hold_count == 0:
                 if self.sample_pending:
                     self.sample_data = pin_in & self.sample_mask
                 self.sample_pending = False
-                self.pc = (self.pc + 1) & 0x3F
+                self.pc += 1
             return self.snapshot()
 
         word = self.imem[self.pc]
@@ -111,7 +119,7 @@ class PioMachine:
         def hold_or_advance() -> None:
             self.hold_count = delay
             if delay == 0:
-                self.pc = (self.pc + 1) & 0x3F
+                self.pc += 1
 
         if opcode == OPCODES["set_out"]:
             self.pin_out = immediate
@@ -122,7 +130,7 @@ class PioMachine:
         elif opcode == OPCODES["sample"]:
             if delay == 0:
                 self.sample_data = pin_in & immediate
-                self.pc = (self.pc + 1) & 0x3F
+                self.pc += 1
             else:
                 self.sample_mask = immediate
                 self.sample_pending = True
@@ -137,20 +145,20 @@ class PioMachine:
         elif opcode == OPCODES["wait_mask"]:
             if (pin_in & immediate) == (self.expect_value & immediate):
                 self.wait_active = False
-                self.pc = (self.pc + 1) & 0x3F
+                self.pc += 1
             elif not self.wait_active:
                 self.wait_active = True
                 self.wait_count = delay
             elif delay and self.wait_count == 0:
                 self.wait_active = False
                 self.wait_timeout = True
-                self.pc = (self.pc + 1) & 0x3F
+                self.pc += 1
             elif delay:
                 self.wait_count -= 1
         elif opcode == OPCODES["load_tx"]:
             if self.tx_fifo:
                 self.shift_reg = self.tx_fifo.pop(0)
-                self.pc = (self.pc + 1) & 0x3F
+                self.pc += 1
         elif opcode == OPCODES["shift_out"]:
             pin = immediate & 0x7
             self.pin_out = (self.pin_out & ~(1 << pin)) | ((self.shift_reg & 1) << pin)
@@ -164,7 +172,7 @@ class PioMachine:
         elif opcode == OPCODES["push_rx"]:
             if len(self.rx_fifo) < self.FIFO_DEPTH:
                 self.rx_fifo.append(self.shift_reg)
-                self.pc = (self.pc + 1) & 0x3F
+                self.pc += 1
         elif opcode == OPCODES["set_loop"]:
             self.loop_count = immediate
             hold_or_advance()
@@ -174,10 +182,10 @@ class PioMachine:
                 self.pc = immediate & 0x3F
             else:
                 self.loop_count = 0
-                self.pc = (self.pc + 1) & 0x3F
+                self.pc += 1
         elif opcode == OPCODES["clear_flags"]:
             self.wait_timeout = False
-            self.pc = (self.pc + 1) & 0x3F
+            self.pc += 1
         elif opcode == OPCODES["halt"]:
             self.running = False
             self.halted = True

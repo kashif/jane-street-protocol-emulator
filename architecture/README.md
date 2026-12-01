@@ -86,6 +86,13 @@ adds FIFO boundary checks, asynchronous SPI phase/rate coverage and the first
 complete generic-synthesis baseline. It is the final gate before official IHP
 hardening, not a substitute for mapped area or routed timing.
 
+[`0006-ihp-physical-baseline.md`](experiments/0006-ihp-physical-baseline.md)
+records the first CMOS5L routed baseline and functional netlist regression.
+
+[`0007-held-out-protocols.md`](experiments/0007-held-out-protocols.md)
+evaluates 1-Wire, JTAG and WS2812B with the same RTL and records where literal
+programs hit the 64-word memory limit.
+
 ## End-to-end candidate gates
 
 Frostbite motivates workload search and held-out evaluation. Redwood adds the

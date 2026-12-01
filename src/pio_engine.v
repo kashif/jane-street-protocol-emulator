@@ -22,7 +22,7 @@ module pio_engine (
     output reg  [7:0]  pin_out,
     output reg  [7:0]  pin_oe,
     output reg  [7:0]  sample_data,
-    output reg  [5:0]  pc,
+    output reg  [6:0]  pc,
     output reg         running,
     output reg         halted,
     output reg         wait_timeout
@@ -61,13 +61,15 @@ module pio_engine (
     reg [1:0] rx_wr_ptr, rx_rd_ptr;
     reg [2:0] rx_count;
 
-    wire [15:0] instruction = imem[pc];
+    wire [15:0] instruction = imem[pc[5:0]];
     wire [3:0] opcode = instruction[15:12];
     wire [3:0] delay = instruction[11:8];
     wire [7:0] immediate = instruction[7:0];
     wire wait_matches = ((pin_in & immediate) == (expect_value & immediate));
-    wire pc_out_of_range = ({1'b0, pc} >= program_words);
-    wire engine_ready = running && (hold_count == 0);
+    wire pc_out_of_range = (pc >= program_words);
+    // FIFO strobes must follow the same execution priority as the datapath.
+    wire engine_ready = running && !abort_execution && !prog_we && !start &&
+                        !pc_out_of_range && (hold_count == 0);
     wire tx_push = host_tx_we && !tx_full;
     wire tx_pop = engine_ready && (opcode == OP_LOAD_TX) && !tx_empty;
     wire rx_push = engine_ready && (opcode == OP_PUSH_RX) && !rx_full;
@@ -202,7 +204,7 @@ module pio_engine (
                         hold_count <= delay;
                         if (delay == 0) pc <= pc + 1'b1;
                     end
-                    OP_JUMP: pc <= immediate[5:0];
+                    OP_JUMP: pc <= {1'b0, immediate[5:0]};
                     OP_SET_EXPECT: begin
                         expect_value <= immediate;
                         hold_count <= delay;
@@ -253,7 +255,7 @@ module pio_engine (
                     OP_LOOP_JNZ: begin
                         if (loop_count > 1) begin
                             loop_count <= loop_count - 1'b1;
-                            pc <= immediate[5:0];
+                            pc <= {1'b0, immediate[5:0]};
                         end else begin
                             loop_count <= 0;
                             pc <= pc + 1'b1;

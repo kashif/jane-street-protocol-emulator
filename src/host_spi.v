@@ -3,6 +3,7 @@
 
 // Receive-only, single-clock-domain SPI front end. Frames are 32 bits,
 // LSB-first, sampled on synchronized SCLK rising edges while CS is low.
+// Accept exactly one complete frame when CS is released.
 module host_spi (
     input  wire        clk,
     input  wire        rst_n,
@@ -39,16 +40,15 @@ module host_spi (
             frame_valid <= 0;
 
             if (cs_sync[2]) begin
-                bit_count <= 0;
-            end else if (sclk_rise) begin
-                shift_reg <= {mosi_sync[2], shift_reg[31:1]};
-                if (bit_count == 31) begin
-                    frame_data <= {mosi_sync[2], shift_reg[31:1]};
+                if (bit_count == 32) begin
+                    frame_data <= shift_reg;
                     frame_valid <= 1;
-                    bit_count <= 0;
-                end else begin
-                    bit_count <= bit_count + 1'b1;
                 end
+                bit_count <= 0;
+            end else if (sclk_rise && (bit_count < 33)) begin
+                if (bit_count < 32)
+                    shift_reg <= {mosi_sync[2], shift_reg[31:1]};
+                bit_count <= bit_count + 1'b1;
             end
         end
     end

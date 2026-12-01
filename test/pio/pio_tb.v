@@ -19,7 +19,7 @@ module pio_tb;
     wire [7:0] pin_out;
     wire [7:0] pin_oe;
     wire [7:0] sample_data;
-    wire [5:0] pc;
+    wire [6:0] pc;
     wire running;
     wire halted;
     wire wait_timeout;

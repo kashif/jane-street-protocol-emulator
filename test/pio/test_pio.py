@@ -51,6 +51,50 @@ def assert_machine_state(dut, state, label):
 
 
 @cocotb.test()
+async def test_program_counter_halts_after_full_memory(dut):
+    cocotb.start_soon(Clock(dut.clk, 20, unit="ns").start())
+    await reset(dut)
+    words = [instruction("set_oe", 0xFF)] + [instruction("nop")] * 63
+    model = PioMachine()
+    model.load_program(words)
+    await load(dut, words)
+    await FallingEdge(dut.clk)
+    model.start()
+    dut.start.value = 1
+    await FallingEdge(dut.clk)
+    dut.start.value = 0
+    for cycle in range(65):
+        state = model.step(0)
+        await RisingEdge(dut.clk)
+        await ReadOnly()
+        assert_machine_state(dut, state, f"cycle {cycle}")
+        await FallingEdge(dut.clk)
+    assert state.halted and state.pc == 64 and state.pin_oe == 0
+
+
+@cocotb.test()
+async def test_host_control_suppresses_fifo_instructions(dut):
+    cocotb.start_soon(Clock(dut.clk, 20, unit="ns").start())
+    for signal in (dut.start, dut.abort_execution, dut.prog_we):
+        for opcode in ("load_tx", "push_rx"):
+            await reset(dut)
+            await load(dut, [instruction(opcode)])
+            await FallingEdge(dut.clk)
+            dut.host_tx_data.value = 0xA5
+            dut.host_tx_we.value = 1
+            dut.start.value = 1
+            await FallingEdge(dut.clk)
+            dut.host_tx_we.value = 0
+            dut.start.value = 0
+            signal.value = 1
+            await RisingEdge(dut.clk)
+            await ReadOnly()
+            assert not int(dut.tx_empty.value), (signal, opcode)
+            assert int(dut.rx_empty.value), (signal, opcode)
+            await FallingEdge(dut.clk)
+
+
+@cocotb.test()
 async def test_pio_rtl_matches_model(dut):
     cocotb.start_soon(Clock(dut.clk, 20, unit="ns").start())
     await reset(dut)

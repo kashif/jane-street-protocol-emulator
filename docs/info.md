@@ -2,11 +2,14 @@
 
 The design is a programmable, cycle-deterministic protocol engine. A
 receive-only host SPI interface loads a 64-word instruction memory, supplies
-TX bytes, starts execution and selects one of four parallel responses. The PIO
+TX bytes, starts execution and selects one of five parallel responses. The PIO
 engine controls the value and output-enable of all eight bidirectional pins.
 
 Host SPI uses ui[0] as MOSI, ui[1] as active-low CS and ui[2] as SCLK. Frames
-are 32 bits, least-significant bit first. SCLK must remain slow enough to cross
+have exactly 32 rising SCLK edges while CS is low, least-significant bit first.
+The receiver accepts a frame when CS rises and discards short or overlong
+frames. Hold CS high between frames for at least four system clocks and keep
+CS low through the last full SCLK pulse. SCLK must remain slow enough to cross
 the three-stage synchronizer. RTL tests cover asynchronous phase offsets and
 SCLK rates through clk/6, which is 8.33 MHz with the specified 50 MHz system
 clock. Physical hardware should retain margin until post-route and silicon
@@ -24,9 +27,11 @@ timing are known.
 
 ## Instruction set
 
-Instructions use [15:12] for the opcode, [11:8] for duration minus one and
-[7:0] for an immediate value. Duration is therefore one through sixteen system
-clocks.
+Instructions use [15:12] for the opcode, [11:8] for a timing field from 0 to
+15, and [7:0] for an immediate value. Timed instructions take one clock plus
+the timing field. WAIT_MASK uses zero for an indefinite wait. LOAD_TX and
+PUSH_RX wait for FIFO availability. Jump, loop branch, flag clear and halt
+ignore the timing field.
 
 | Opcode | Operation |
 |---:|---|
@@ -64,7 +69,7 @@ uo[7:0] carries the response selected by command 3:
 | 0 | status |
 | 1 | last masked input sample |
 | 2 | oldest RX FIFO byte |
-| 3 | six-bit program counter |
+| 3 | seven-bit program counter (64 indicates fall-through past a full program) |
 | 4 | loader status |
 
 Status is {running, halted, wait_timeout, tx_full, tx_empty, rx_full, rx_empty,
