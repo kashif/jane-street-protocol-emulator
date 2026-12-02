@@ -53,7 +53,7 @@ class PioMachine:
 
     def load_program(self, words: list[int]) -> None:
         if len(words) > self.PROGRAM_WORDS:
-            raise ValueError("program exceeds 64 words")
+            raise ValueError(f"program exceeds {self.PROGRAM_WORDS} words")
         self.imem = [OPCODES["halt"] << 12] * self.PROGRAM_WORDS
         self.imem[: len(words)] = words
         self.program_words = len(words)
@@ -138,7 +138,7 @@ class PioMachine:
         elif opcode in (OPCODES["delay"], OPCODES["nop"]):
             hold_or_advance()
         elif opcode == OPCODES["jump"]:
-            self.pc = immediate & 0x3F
+            self.pc = immediate & (self.PROGRAM_WORDS - 1)
         elif opcode == OPCODES["set_expect"]:
             self.expect_value = immediate
             hold_or_advance()
@@ -179,7 +179,7 @@ class PioMachine:
         elif opcode == OPCODES["loop_jnz"]:
             if self.loop_count > 1:
                 self.loop_count -= 1
-                self.pc = immediate & 0x3F
+                self.pc = immediate & (self.PROGRAM_WORDS - 1)
             else:
                 self.loop_count = 0
                 self.pc += 1

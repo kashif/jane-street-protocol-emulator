@@ -25,6 +25,7 @@ Frostbite-derived process, verification plan and submission checklist.
 The executable [architecture exploration workflow](architecture/README.md)
 contains the cycle model, search and held-out workload registry, quantitative
 evaluator, model tests and versioned experiment log.
+The [working plan](PLAN.md) tracks the current experiment and sign-off status.
 
 The [host software](software/README.md) is the shared authority for instruction
 and SPI-command encoding. It includes transport-neutral loading helpers and

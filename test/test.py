@@ -3,6 +3,8 @@
 
 """End-to-end tests for the Tiny Tapeout wrapper and host SPI interface."""
 
+import os
+
 import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import (
@@ -13,10 +15,19 @@ from cocotb.triggers import (
     Timer,
 )
 
+from architecture import density
 from architecture.pio_isa import OPCODES, instruction
 from architecture.pio_machine import PioMachine
+from software.ethernet_10bt import preamble_sfd as ethernet_preamble_sfd
+from software.ethernet_10bt import minimum_frame_program
 from software.examples import i2c_write, spi_mode0_tx, uart_tx
 from software.held_out import jtag_scan_dr, onewire_read_slot, ws2812b_tx
+from software.ps2 import decode_frame as decode_ps2_frame, receive_frame as receive_ps2_frame
+from software.stream_examples import ws2812b_stream_pixel
+from software.symbol_stream import symbol_stream
+from software.timed_pair import hold_pair, select_pair
+from software.usb_ls import data0_timed_pair
+from software.usb_ls import handshake as usb_ls_handshake
 from software.protocol_engine import (
     Response,
     load_begin_frame,
@@ -27,6 +38,10 @@ from software.protocol_engine import (
     start_frame,
     tx_push_frame,
 )
+
+TIMED_PINS_ENABLED = os.getenv("TIMED_PINS") == "1"
+TIMED_PAIR_ENABLED = os.getenv("TIMED_PAIR") == "1"
+SYMBOL_TX_ENABLED = os.getenv("SYMBOL_TX") == "1"
 
 
 def set_spi(dut, *, mosi=0, cs=1, sclk=0):
@@ -129,6 +144,345 @@ async def read_response(dut, response):
     return int(dut.uo_out.value)
 
 
+async def capture_usb_ls(dut, program):
+    cocotb.start_soon(Clock(dut.clk, 20, unit="ns").start())
+    await reset(dut)
+    await load_program(dut, program)
+    await start_example(dut)
+
+    # Collect the driven pair from the first low-speed K state until release.
+    waveform = []
+    for _ in range(1800):
+        await RisingEdge(dut.clk)
+        await ReadOnly()
+        enables = int(dut.uio_oe.value)
+        lines = int(dut.uio_out.value)
+        halted = bool(int(dut.uo_out.value) & 0x40)
+        if waveform or (enables == 3 and lines == 1):
+            if halted:
+                assert enables == 0
+                break
+            assert enables == 3 and lines in (0, 1, 2)
+            waveform.append(lines)
+        await FallingEdge(dut.clk)
+    else:
+        raise AssertionError("USB packet did not finish")
+
+    # Check every cycle within each 1.5 Mbit/s symbol and decode NRZI
+    # independently of the generator. USB line states are K=1, J=2, SE0=0.
+    symbols = []
+    for bit in range(round(len(waveform) * 1.5 / 50)):
+        start = round(bit * 50 / 1.5)
+        end = round((bit + 1) * 50 / 1.5)
+        segment = waveform[start:end]
+        assert len(segment) in (33, 34) and len(set(segment)) == 1
+        symbols.append(segment[0])
+    assert len(waveform) == round(len(symbols) * 50 / 1.5)
+    assert symbols[:8] == [1, 2, 1, 2, 1, 2, 1, 1]
+    assert symbols[-3:] == [0, 0, 2]
+    return waveform, symbols
+
+
+@cocotb.test(skip=not SYMBOL_TX_ENABLED)
+@cocotb.parametrize(clock_mhz=[40, 50])
+async def test_symbol_stream_ethernet_full_frame(dut, clock_mhz):
+    period = 1000 // clock_mhz
+    cocotb.start_soon(Clock(dut.clk, period, unit="ns").start())
+    await reset(dut)
+    payload = bytes((37 * index + 19) % 256 for index in range(46))
+    program = minimum_frame_program(payload, clock_mhz)
+    await load_program(dut, program)
+    await start_example(dut)
+
+    waveform = []
+    for _ in range(3500):
+        await RisingEdge(dut.clk)
+        await ReadOnly()
+        line, enable = int(dut.uio_out.value), int(dut.uio_oe.value)
+        if int(dut.uo_out.value) & 0x40:
+            assert enable == 0
+            break
+        if waveform or (enable == 3 and line == 2):
+            assert enable == 3 and line in (0, 1, 2)
+            waveform.append(line)
+        await FallingEdge(dut.clk)
+    else:
+        raise AssertionError("Ethernet frame did not finish")
+
+    clocks = 100 // period
+    center = 2 if clock_mhz == 40 else 3
+    recovered = bytearray(72)
+    for index in range(72 * 8):
+        cell = waveform[index * clocks : (index + 1) * clocks]
+        assert cell in ([2] * center + [1] * (clocks - center),
+                        [1] * center + [2] * (clocks - center)), index
+        recovered[index // 8] |= int(cell[-1] == 1) << (index % 8)
+    assert recovered[:8] == b"\x55" * 7 + b"\xD5"
+    assert recovered[8:22] == bytes.fromhex("ffffffffffff 020000000001 88b5")
+    assert recovered[22:-4] == payload
+
+    residue = 0xFFFFFFFF
+    for byte in recovered[8:]:
+        for bit in range(8):
+            feedback = (residue ^ (byte >> bit)) & 1
+            residue = (residue >> 1) ^ (0xEDB88320 if feedback else 0)
+    assert residue == 0xDEBB20E3
+    trailer = waveform[72 * 8 * clocks:]
+    assert trailer == [1] * (10 if clock_mhz == 40 else 13) + [0] * (96 * clocks)
+    dut._log.info("Ethernet full frame at %d MHz: %d words, %d waveform clocks",
+                  clock_mhz, len(program), len(waveform))
+
+
+@cocotb.test(skip=not SYMBOL_TX_ENABLED)
+async def test_symbol_stream_non_manchester_odd_length(dut):
+    """Two data codes with unequal phase durations and all four levels."""
+    cocotb.start_soon(Clock(dut.clk, 20, unit="ns").start())
+    await reset(dut)
+    # Two packed words resemble LOAD_TX and PUSH_RX opcodes. Streaming
+    # them as data must leave both FIFOs alone.
+    data = b"\x81\x70\xA6\xA0\x06"
+    program = [
+        instruction("set_out", 1),
+        instruction("set_oe", 0xA1),
+        *symbol_stream(data, pins=(5, 7), zero=((2, 1), (3, 2)), one=((1, 3), (0, 1))),
+        instruction("halt"),
+    ]
+    await load_program(dut, program)
+    await spi_frame(dut, tx_push_frame(0x5A))
+    await start_example(dut)
+
+    actual = []
+    started = False
+    for _ in range(200):
+        await RisingEdge(dut.clk)
+        await ReadOnly()
+        if int(dut.uo_out.value) & 0x40:
+            assert int(dut.uio_oe.value) == 0
+            break
+        value = int(dut.uio_out.value)
+        started = started or value != 1
+        if started:
+            assert int(dut.uio_oe.value) == 0xA1
+            actual.append(value)
+        await FallingEdge(dut.clk)
+    else:
+        raise AssertionError("generic symbol stream did not finish")
+    expected = []
+    for byte in data:
+        for bit in range(8):
+            expected.extend([0x21, 0x21, 0x21, 0x01] if byte >> bit & 1 else [0x81, 0xA1, 0xA1])
+    assert actual == expected
+    assert int(dut.uo_out.value) & 0x0C == 0
+    assert int(dut.uo_out.value) & 0x02
+
+
+@cocotb.test(skip=not SYMBOL_TX_ENABLED)
+async def test_symbol_stream_skips_data_at_top_of_memory(dut):
+    cocotb.start_soon(Clock(dut.clk, 20, unit="ns").start())
+    await reset(dut)
+    program = [
+        instruction("set_oe", 3),
+        *symbol_stream(bytes(112), pins=(0, 1), zero=((2, 1), (1, 1)), one=((1, 1), (2, 1))),
+    ]
+    assert len(program) == 64
+    await load_program(dut, program)
+    await start_example(dut)
+    # 8 setup/launch cycles, 1792 output cycles and one bounds halt cycle.
+    await ClockCycles(dut.clk, 1801)
+    await ReadOnly()
+    assert int(dut.uo_out.value) & 0x40
+    assert int(dut.uio_oe.value) == 0
+    await FallingEdge(dut.clk)
+    assert await read_response(dut, Response.PC) == 64
+
+
+@cocotb.test(skip=not SYMBOL_TX_ENABLED)
+async def test_symbol_stream_load_begin_releases_outputs(dut):
+    cocotb.start_soon(Clock(dut.clk, 20, unit="ns").start())
+    await reset(dut)
+    program = minimum_frame_program(bytes(46))
+    await load_program(dut, program)
+    await start_example(dut)
+    await ClockCycles(dut.clk, 15)
+    await ReadOnly()
+    assert int(dut.uo_out.value) & 0x80
+    assert int(dut.uio_oe.value) == 3
+    await FallingEdge(dut.clk)
+    await spi_frame(dut, load_begin_frame(1))
+    assert int(dut.uio_oe.value) == 0
+    assert not (int(dut.uo_out.value) & 0x80)
+
+
+@cocotb.test(skip=not SYMBOL_TX_ENABLED)
+@cocotb.parametrize(count=[0, 5, 255])
+async def test_symbol_stream_rejects_bad_length(dut, count):
+    cocotb.start_soon(Clock(dut.clk, 20, unit="ns").start())
+    await reset(dut)
+    # Two packed words remain. No valid data may be transmitted for these counts.
+    await load_program(dut, [select_pair(0, 1), instruction("set_oe", 3),
+                             0xE300 | count, 0x5555, 0xFFFF])
+    await start_example(dut)
+    await ClockCycles(dut.clk, 3)
+    await ReadOnly()
+    assert int(dut.uo_out.value) & 0x40
+    assert int(dut.uio_out.value) == 0
+    assert int(dut.uio_oe.value) == 0
+
+
+@cocotb.test()
+@cocotb.parametrize(clock_mhz=[40, 50])
+async def test_ethernet_10bt_preamble_sfd(dut, clock_mhz):
+    system_period = 1000 // clock_mhz
+    cocotb.start_soon(Clock(dut.clk, system_period, unit="ns").start())
+    await reset(dut)
+    program = ethernet_preamble_sfd(clock_mhz)
+    await load_program(dut, program)
+    await start_example(dut)
+
+    samples = []
+    for _ in range(340):
+        await RisingEdge(dut.clk)
+        await ReadOnly()
+        line = int(dut.uio_out.value)
+        enable = int(dut.uio_oe.value)
+        if int(dut.uo_out.value) & 0x40:
+            assert enable == 0
+            break
+        if samples or line:
+            assert enable == 3 and line in (1, 2)
+            samples.append(line)
+        await FallingEdge(dut.clk)
+    else:
+        raise AssertionError("Manchester preamble did not halt")
+
+    clocks_per_bit = 100 // system_period
+    assert len(samples) == 64 * clocks_per_bit
+    result = bytearray(8)
+    midpoints_ns = set()
+    for bit in range(64):
+        cell = samples[bit * clocks_per_bit : (bit + 1) * clocks_per_bit]
+        transitions = [i for i in range(1, len(cell)) if cell[i - 1] != cell[i]]
+        assert len(transitions) == 1, (bit, cell)
+        midpoints_ns.add(transitions[0] * system_period)
+        result[bit // 8] |= int(cell[-1] == 1) << (bit % 8)
+    assert result == b"\x55" * 7 + b"\xD5"
+    assert midpoints_ns == ({50} if clock_mhz == 40 else {60})
+    dut._log.info("Manchester preamble at %d MHz: %d words, %d waveform clocks",
+                  clock_mhz, len(program), len(samples))
+
+
+@cocotb.test()
+@cocotb.parametrize(packet=[("ACK", 0xD2), ("NAK", 0x5A)])
+async def test_usb_ls_handshake_waveform(dut, packet):
+    name, expected_pid = packet
+    program = usb_ls_handshake(name)
+    waveform, symbols = await capture_usb_ls(dut, program)
+    assert len(symbols) == 19
+    previous = symbols[7]
+    decoded_pid = 0
+    for index, current in enumerate(symbols[8:16]):
+        assert current in (1, 2)
+        decoded_pid |= int(previous == current) << index
+        previous = current
+    assert decoded_pid == expected_pid
+    assert (decoded_pid >> 4) ^ (decoded_pid & 0x0F) == 0x0F
+    dut._log.info("USB low-speed %s: %d words, %d waveform clocks",
+                  name, len(program), len(waveform))
+
+
+@cocotb.test(skip=not TIMED_PAIR_ENABLED)
+@cocotb.parametrize(payload=[0x00, 0x14, 0x55, 0xFF])
+async def test_usb_ls_data0_waveform(dut, payload):
+    program = data0_timed_pair(payload)
+    waveform, symbols = await capture_usb_ls(dut, program)
+
+    decoded = []
+    previous, consecutive_ones, stuffed = symbols[7], 1, 0
+    for current in symbols[8:-3]:
+        assert current in (1, 2)
+        bit = int(current == previous)
+        previous = current
+        if consecutive_ones == 6:
+            assert bit == 0, "missing USB stuffed zero"
+            stuffed += 1
+            consecutive_ones = 0
+        else:
+            decoded.append(bit)
+            consecutive_ones = consecutive_ones + 1 if bit else 0
+    assert len(decoded) == 32 and consecutive_ones < 6
+    if payload == 0xFF:
+        assert stuffed > 0
+    pid, recovered = (sum(decoded[base + bit] << bit for bit in range(8)) for base in (0, 8))
+    assert (pid, recovered) == (0xC3, payload)
+
+    # USB CRC-16 takes the data and transmitted CRC to residue 0xB001.
+    remainder = 0xFFFF
+    for bit in decoded[8:]:
+        feedback = (remainder & 1) ^ bit
+        remainder = (remainder >> 1) ^ (0xA001 if feedback else 0)
+    assert remainder == 0xB001
+    dut._log.info("USB DATA0 0x%02x: %d words, %d waveform clocks",
+                  payload, len(program), len(waveform))
+
+
+@cocotb.test()
+@cocotb.parametrize(case=[
+    (0x1C, 3, None),
+    (0x83, 13, None),
+    (0xA6, 7, "parity"),
+    (0xA6, 11, "start"),
+    (0xA6, 17, "stop"),
+])
+async def test_ps2_keyboard_rx_with_independent_clock(dut, case):
+    cocotb.start_soon(Clock(dut.clk, 20, unit="ns").start())
+    await reset(dut)
+    dut.uio_in.value = 3
+    value, offset_ns, fault = case
+    program = receive_ps2_frame()
+    await load_program(dut, program)
+    await start_example(dut)
+
+    data = [(value >> bit) & 1 for bit in range(8)]
+    parity = int(sum(data) % 2 == 0)
+    bits = [int(fault == "start"), *data, parity ^ int(fault == "parity"),
+            int(fault != "stop")]
+    # The keyboard owns both wires and advances in simulator time. Neither
+    # its clock nor its data sequence depends on the receiver's state.
+    await Timer(40_000 + offset_ns, unit="ns")
+    for index, bit in enumerate(bits):
+        dut.uio_in.value = 2 | bit
+        await Timer(9_000, unit="ns")
+        dut.uio_in.value = bit
+        await Timer(16_000 + (index * 1703) % 8000, unit="ns")
+        assert int(dut.uio_oe.value) == 0
+        dut.uio_in.value = 2 | bit
+        await Timer(7_000 + (index * 1301) % 8000, unit="ns")
+    dut.uio_in.value = 3
+    await Timer(1000, unit="ns")
+    assert int(dut.uo_out.value) & 0x40, "PS/2 receiver did not halt"
+    assert int(dut.uio_oe.value) == 0
+
+    received = []
+    for _ in range(2):
+        assert not (await read_response(dut, Response.STATUS) & 0x02)
+        received.append(await read_response(dut, Response.RX_DATA))
+        await spi_frame(dut, rx_pop_frame())
+    assert await read_response(dut, Response.STATUS) & 0x02
+    raw = bytes(received)
+    assert raw[0] == sum(bit << index for index, bit in enumerate(bits[:8]))
+    assert raw[1] >> 5 == sum(bit << index for index, bit in enumerate(bits[8:]))
+    if fault is None:
+        assert decode_ps2_frame(raw) == value
+    else:
+        try:
+            decode_ps2_frame(raw)
+        except ValueError as exc:
+            assert fault in str(exc)
+        else:
+            raise AssertionError(f"PS/2 {fault} fault was accepted")
+    dut._log.info("PS/2 %s: %d words, raw %s", fault or "valid", len(program), raw.hex())
+
+
 @cocotb.test()
 @cocotb.parametrize(reply=[0, 1])
 async def test_held_out_onewire_read_slot(dut, reply):
@@ -169,12 +523,17 @@ async def test_held_out_onewire_read_slot(dut, reply):
 
 
 @cocotb.test()
-@cocotb.parametrize(bit_count=[8, 32])
-async def test_held_out_jtag_readback(dut, bit_count):
+@cocotb.parametrize(case=[(8, False), (32, False)] + ([(32, True)] if TIMED_PINS_ENABLED else []))
+async def test_held_out_jtag_readback(dut, case):
     cocotb.start_soon(Clock(dut.clk, 20, unit="ns").start())
     await reset(dut)
+    bit_count, compact = case
     outgoing, reply = (0xA6, 0x53) if bit_count == 8 else (0, 0xD293A65C)
-    program = jtag_scan_dr(outgoing=outgoing, bit_count=bit_count)
+    if compact:
+        outgoing = 0x5C96A13E
+        program = density.compact_jtag(outgoing)
+    else:
+        program = jtag_scan_dr(outgoing=outgoing, bit_count=bit_count)
     await load_program(dut, program)
     await start_example(dut)
 
@@ -238,11 +597,21 @@ async def test_held_out_jtag_readback(dut, bit_count):
 
 
 @cocotb.test()
-@cocotb.parametrize(data=[b"\x96", b"\x96\x96\x96"])
-async def test_held_out_ws2812b_waveform(dut, data):
+@cocotb.parametrize(case=(
+    [(b"\x96", False), (b"\x96\x96\x96", False)]
+    + ([(b"\x96\x35\xA7", False)] if TIMED_PINS_ENABLED else [])
+    + ([(b"\x96\x35\xA7", True)] if SYMBOL_TX_ENABLED else [])
+))
+async def test_held_out_ws2812b_waveform(dut, case):
     cocotb.start_soon(Clock(dut.clk, 20, unit="ns").start())
     await reset(dut)
-    program = ws2812b_tx(data)
+    data, packed = case
+    if packed:
+        program = ws2812b_stream_pixel(data)
+    elif len(set(data)) > 1:
+        program = density.compact_ws2812b(data)
+    else:
+        program = ws2812b_tx(data)
     await load_program(dut, program)
     await start_example(dut)
 
@@ -279,6 +648,47 @@ async def test_held_out_ws2812b_waveform(dut, data):
     assert decoded == [(value >> bit) & 1 for value in data for bit in reversed(range(8))]
     assert (cycle - falls[-1]) * 20 > 280_000
     dut._log.info("WS2812B %d bits: %d words, %d cycles", len(decoded), len(program), cycle + 1)
+
+
+@cocotb.test(skip=not TIMED_PINS_ENABLED)
+async def test_timed_pin_phase_limits_match_model(dut):
+    cocotb.start_soon(Clock(dut.clk, 20, unit="ns").start())
+    await reset(dut)
+    ext = density.ext
+    words = [
+        instruction("set_oe", 0x21),
+        instruction("set_out", 1),
+        ext(density.SELECT_PINS, 5 | (7 << 3)),
+        ext(density.HIGH_0, 0),
+        ext(density.LOW_0, 255),
+        ext(density.HIGH_1, 255),
+        ext(density.LOW_1, 0),
+        ext(density.PULSE_0),
+        ext(density.PULSE_1),
+        ext(density.SHIFT_CLOCK, 1),
+        instruction("push_rx"),
+        instruction("halt"),
+    ]
+    if TIMED_PAIR_ENABLED:
+        words[10:10] = [select_pair(5, 6), hold_pair(3, 256), hold_pair(2, 1)]
+    model = density.TimedPair() if TIMED_PAIR_ENABLED else density.TimedPins()
+    model.load_program(words)
+    dut.uio_in.value = 0x80
+    await load_program(dut, words)
+    await start_aligned(dut, model)
+    for cycle in range(1100):
+        state = model.step(0x80)
+        await RisingEdge(dut.clk)
+        await ReadOnly()
+        assert int(dut.uio_out.value) == state.pin_out, cycle
+        assert int(dut.uio_oe.value) == state.pin_oe, cycle
+        assert int(dut.uo_out.value) == status_for(state), cycle
+        await FallingEdge(dut.clk)
+        if state.halted:
+            break
+    else:
+        raise AssertionError("timed-pin boundary program did not halt")
+    assert await read_response(dut, Response.RX_DATA) == 0x80
 
 
 @cocotb.test()

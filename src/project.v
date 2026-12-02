@@ -1,7 +1,11 @@
 /* Copyright (c) 2026 Kashif Rasul — SPDX-License-Identifier: Apache-2.0 */
 `default_nettype none
 
-module tt_um_kashif_protocol_emulator (
+module tt_um_kashif_protocol_emulator #(
+    parameter TIMED_PINS = 1'b0,
+    parameter TIMED_PAIR = 1'b0,
+    parameter SYMBOL_TX = 1'b0
+) (
     input  wire [7:0] ui_in,
     output wire [7:0] uo_out,
     input  wire [7:0] uio_in,
@@ -55,7 +59,9 @@ module tt_um_kashif_protocol_emulator (
     wire running, halted, wait_timeout;
     wire tx_empty, tx_full, rx_empty, rx_full;
 
-    pio_engine u_engine (
+    pio_engine #(
+        .TIMED_PINS(TIMED_PINS), .TIMED_PAIR(TIMED_PAIR), .SYMBOL_TX(SYMBOL_TX)
+    ) u_engine (
         .clk(clk), .rst_n(rst_n),
         .prog_we(prog_we), .prog_addr(frame_data[27:22]),
         .prog_data(frame_data[21:6]), .start(start),

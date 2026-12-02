@@ -93,6 +93,26 @@ records the first CMOS5L routed baseline and functional netlist regression.
 evaluates 1-Wire, JTAG and WS2812B with the same RTL and records where literal
 programs hit the 64-word memory limit.
 
+[`0008-program-density.md`](experiments/0008-program-density.md) compares
+software loops, a larger instruction store and an opt-in timed-pin encoding
+on the same workloads.
+
+[`0009-ps2-generalization.md`](experiments/0009-ps2-generalization.md)
+evaluates an independently clocked PS/2 keyboard frame on the frozen candidate.
+
+[`0010-usb-low-speed-tx.md`](experiments/0010-usb-low-speed-tx.md)
+measures low-speed USB digital transmit and the literal encoder's memory limit.
+
+[`0011-usb-timed-pair.md`](experiments/0011-usb-timed-pair.md) evaluates a
+general two-pin hold instruction against that limit.
+
+[`0012-ethernet-10bt.md`](experiments/0012-ethernet-10bt.md) measures a
+10 Mbit/s Manchester preamble and the cost of a complete minimum-size frame.
+
+[`0013-programmable-symbol-stream.md`](experiments/0013-programmable-symbol-stream.md)
+packs a full minimum frame into the 64-word store using a programmable
+two-phase symbol stream and tests a non-Manchester mapping.
+
 ## End-to-end candidate gates
 
 Frostbite motivates workload search and held-out evaluation. Redwood adds the

@@ -23,7 +23,19 @@ module tb ();
   wire [7:0] uio_out;
   wire [7:0] uio_oe;
 
-  tt_um_kashif_protocol_emulator user_project (
+  tt_um_kashif_protocol_emulator
+`ifdef SYMBOL_TX_TEST
+  #(.TIMED_PINS(1'b1), .SYMBOL_TX(1'b1)
+`ifdef TIMED_PAIR_TEST
+    , .TIMED_PAIR(1'b1)
+`endif
+  )
+`elsif TIMED_PAIR_TEST
+  #(.TIMED_PINS(1'b1), .TIMED_PAIR(1'b1))
+`elsif TIMED_PINS_TEST
+  #(.TIMED_PINS(1'b1))
+`endif
+  user_project (
       .ui_in  (ui_in),    // Dedicated inputs
       .uo_out (uo_out),   // Dedicated outputs
       .uio_in (uio_in),   // IOs: Input path

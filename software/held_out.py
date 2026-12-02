@@ -1,5 +1,7 @@
 """Programs for evaluating the provisional ISA at a 50 MHz system clock."""
 
+from itertools import groupby
+
 from software.protocol_engine import assemble_instruction as insn, validate_program
 
 
@@ -32,19 +34,35 @@ def onewire_read_slot() -> list[int]:
 
 def jtag_scan_dr(*, outgoing: int = 0, bit_count: int = 8) -> list[int]:
     """Scan the reset-selected DR. uio[3:0] are TDO, TDI, TMS, TCK."""
+    return validate_program(_jtag_words(outgoing, bit_count))
+
+
+def _jtag_words(outgoing, bit_count, *, compress=False, setup=(), shift_clock=None):
     if bit_count not in (8, 32) or not 0 <= outgoing < 1 << bit_count:
         raise ValueError("expected an 8- or 32-bit outgoing value")
     tck, tms, tdi = 1, 2, 4
     program = [insn("set_out", 0), insn("set_oe", tck | tms | tdi)]
+    program.extend(setup)
 
-    def clock(*, mode: int = 0, data: int = 0, capture: bool = False) -> None:
+    def clock(*, mode=0, data=0, capture=False, high_cycles=4):
         pins = (tms if mode else 0) | (tdi if data else 0)
+        if capture and shift_clock is not None:
+            program.append(shift_clock(pins))
+            return
         program.append(insn("set_out", pins, duration=4))
-        program.append(insn("set_out", pins | tck, duration=3 if capture else 4))
+        program.append(insn("set_out", pins | tck, duration=high_cycles - int(capture)))
         if capture:
             program.append(insn("shift_in", 3))
 
-    for mode in (1, 1, 1, 1, 1, 0, 1, 0, 0):
+    if compress:
+        program.append(insn("set_loop", 5))
+        loop_address = len(program)
+        clock(mode=1, high_cycles=3)
+        program.append(insn("loop_jnz", loop_address))
+    else:
+        for _ in range(5):
+            clock(mode=1)
+    for mode in (0, 1, 0, 0):
         clock(mode=mode)
 
     # Uniform TDI can reuse a byte loop. Arbitrary TDI uses a literal per bit.
@@ -65,29 +83,45 @@ def jtag_scan_dr(*, outgoing: int = 0, bit_count: int = 8) -> list[int]:
     clock(mode=1)  # Update-DR
     clock(mode=0)  # Run-Test/Idle
     program.extend((insn("set_out", 0), insn("halt")))
-    return validate_program(program)
+    return program
 
 
 def ws2812b_tx(data: bytes) -> list[int]:
     """Send a test byte or one GRB pixel on uio[0], with the V5/W latch gap."""
+    return validate_program(_ws2812b_words(data))
+
+
+def _ws2812b_words(data, *, compress=False, setup=(), pulse=None):
     if len(data) not in (1, 3):
         raise ValueError("expected one test byte or three GRB bytes")
     program = [insn("set_out", 0), insn("set_oe", 1)]
-    repeat_byte = len(data) == 3 and data == data[:1] * 3
-    if repeat_byte:
-        program.append(insn("set_loop", 3))
-    byte_address = len(program)
-    for value in (data[:1] if repeat_byte else data):
+    program.extend(setup)
+    if pulse is not None:
+        groups = [(value, 1) for value in data]
+    elif compress or data == data[:1] * 3:
+        groups = [(value, len(list(run))) for value, run in groupby(data)]
+    else:
+        groups = [(value, 1) for value in data]
+    for group_index, (value, repeat) in enumerate(groups):
+        if repeat > 1:
+            program.append(insn("set_loop", repeat))
+        byte_address = len(program)
         for index in reversed(range(8)):
-            high_cycles = 32 if (value >> index) & 1 else 15
+            bit = (value >> index) & 1
+            if pulse is not None:
+                program.append(pulse(bit))
+                continue
+            high_cycles = 32 if bit else 15
             low_cycles = 63 - high_cycles
             program.append(insn("set_out", 1, duration=min(16, high_cycles)))
             _hold(program, high_cycles - min(16, high_cycles))
             program.append(insn("set_out", 0, duration=16))
-            # The loop branch occupies the final clock of each byte's low phase.
-            _hold(program, low_cycles - 16 - int(repeat_byte and index == 0))
-    if repeat_byte:
-        program.append(insn("loop_jnz", byte_address))
+            # Spend one low-phase clock on the branch or next loop setup.
+            next_loop = group_index + 1 < len(groups) and groups[group_index + 1][1] > 1
+            overhead = int(index == 0 and (repeat > 1 or next_loop))
+            _hold(program, low_cycles - 16 - overhead)
+        if repeat > 1:
+            program.append(insn("loop_jnz", byte_address))
     _hold(program, 15_000)
     program.append(insn("halt"))
-    return validate_program(program)
+    return program

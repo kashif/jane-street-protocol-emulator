@@ -14,6 +14,9 @@ program bound and SPI framing fixes. The template configuration was used.
 | Worst post-route hold slack | +0.111 ns |
 | Detailed-router DRC violations | 0 |
 | OpenROAD antenna violations | 0 |
+| LibreLane Magic DRC violations | 0 |
+| LVS errors | 0 |
+| Independent Tiny Tapeout precheck | Pass |
 | Functional cocotb tests on the routed netlist | 12/12 |
 
 Slack is the minimum across the configured timing corners. The functional

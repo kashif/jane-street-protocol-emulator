@@ -38,3 +38,6 @@ jobs:
 
       - name: Differentially verify provisional PIO RTL
         run: make -C test/pio
+
+      - name: Verify the programmable waveform RTL experiments
+        run: make -C test TIMED_PINS=1 TIMED_PAIR=1 SYMBOL_TX=1

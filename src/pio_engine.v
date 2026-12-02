@@ -1,7 +1,11 @@
 /* Copyright (c) 2026 Kashif Rasul — SPDX-License-Identifier: Apache-2.0 */
 `default_nettype none
 
-module pio_engine (
+module pio_engine #(
+    parameter TIMED_PINS = 1'b0,
+    parameter TIMED_PAIR = 1'b0,
+    parameter SYMBOL_TX = 1'b0
+) (
     input  wire        clk,
     input  wire        rst_n,
     input  wire        prog_we,
@@ -54,6 +58,21 @@ module pio_engine (
     reg [7:0] shift_reg;
     reg [7:0] loop_count;
 
+    // Experimental E8-EF encoding. Phase lengths store cycles minus one.
+    reg [2:0] timed_clock_pin, timed_sample_pin;
+    reg [7:0] timed_high0, timed_low0, timed_high1, timed_low1;
+    reg [7:0] phase_remaining, second_length;
+    reg phase_active, phase_second, shift_clock;
+    wire [7:0] timed_clock_mask = 8'b1 << timed_clock_pin;
+    wire [7:0] timed_sample_mask = 8'b1 << timed_sample_pin;
+
+    localparam STREAM_ENABLED = TIMED_PINS && SYMBOL_TX;
+    reg stream_active, stream_second, stream_finishing;
+    reg [5:0] stream_address;
+    reg [3:0] stream_bit_index;
+    reg [7:0] stream_bytes_left, stream_remaining;
+    reg [7:0] symbol_levels;
+
     reg [7:0] tx_mem [0:3];
     reg [1:0] tx_wr_ptr, tx_rd_ptr;
     reg [2:0] tx_count;
@@ -61,15 +80,30 @@ module pio_engine (
     reg [1:0] rx_wr_ptr, rx_rd_ptr;
     reg [2:0] rx_count;
 
-    wire [15:0] instruction = imem[pc[5:0]];
+    // While streaming, the same read port serves packed data words.
+    wire [5:0] fetch_address = (STREAM_ENABLED && stream_active) ? stream_address : pc[5:0];
+    wire [15:0] instruction = imem[fetch_address];
     wire [3:0] opcode = instruction[15:12];
     wire [3:0] delay = instruction[11:8];
     wire [7:0] immediate = instruction[7:0];
     wire wait_matches = ((pin_in & immediate) == (expect_value & immediate));
     wire pc_out_of_range = (pc >= program_words);
+    wire [7:0] stream_data_words = (immediate >> 1) + {7'b0, immediate[0]};
+    wire [7:0] stream_end = {1'b0, pc} + 8'd1 + stream_data_words;
+    wire stream_last_bit = (stream_bytes_left == 1) && (stream_bit_index[2:0] == 3'd7);
+    wire stream_data_bit = instruction[stream_bit_index];
+    wire [1:0] stream_level_index = {stream_data_bit, stream_second};
+    wire [1:0] stream_level = symbol_levels[{stream_level_index, 1'b0} +: 2];
+    wire [7:0] stream_phase_length = stream_data_bit
+        ? (stream_second ? timed_low1 : timed_high1)
+        : (stream_second ? timed_low0 : timed_high0);
+    wire stream_complete = ((stream_remaining == 0) && stream_second && stream_last_bit &&
+                         (stream_phase_length == 0)) ||
+                        (stream_finishing && (stream_remaining == 1));
     // FIFO strobes must follow the same execution priority as the datapath.
     wire engine_ready = running && !abort_execution && !prog_we && !start &&
-                        !pc_out_of_range && (hold_count == 0);
+                        !pc_out_of_range && (hold_count == 0) &&
+                        !(TIMED_PINS && phase_active) && !(STREAM_ENABLED && stream_active);
     wire tx_push = host_tx_we && !tx_full;
     wire tx_pop = engine_ready && (opcode == OP_LOAD_TX) && !tx_empty;
     wire rx_push = engine_ready && (opcode == OP_PUSH_RX) && !rx_full;
@@ -133,7 +167,28 @@ module pio_engine (
             running <= 0;
             halted <= 0;
             wait_timeout <= 0;
+            timed_clock_pin <= 0;
+            timed_sample_pin <= 0;
+            timed_high0 <= 0;
+            timed_low0 <= 0;
+            timed_high1 <= 0;
+            timed_low1 <= 0;
+            phase_active <= 0;
+            phase_second <= 0;
+            phase_remaining <= 0;
+            second_length <= 0;
+            shift_clock <= 0;
+            stream_active <= 0;
+            stream_second <= 0;
+            stream_finishing <= 0;
+            stream_address <= 0;
+            stream_bit_index <= 0;
+            stream_bytes_left <= 0;
+            stream_remaining <= 0;
+            symbol_levels <= 0;
         end else if (abort_execution) begin
+            stream_active <= 0;
+            phase_active <= 0;
             running <= 0;
             halted <= 0;
             pin_oe <= 0;
@@ -141,6 +196,8 @@ module pio_engine (
             sample_pending <= 0;
             wait_active <= 0;
         end else if (prog_we) begin
+            stream_active <= 0;
+            phase_active <= 0;
             imem[prog_addr] <= prog_data;
             running <= 0;
             halted <= 0;
@@ -149,6 +206,15 @@ module pio_engine (
             sample_pending <= 0;
             wait_active <= 0;
         end else if (start) begin
+            stream_active <= 0;
+            symbol_levels <= 0;
+            timed_clock_pin <= 0;
+            timed_sample_pin <= 0;
+            timed_high0 <= 0;
+            timed_low0 <= 0;
+            timed_high1 <= 0;
+            timed_low1 <= 0;
+            phase_active <= 0;
             hold_count <= 0;
             sample_pending <= 0;
             wait_active <= 0;
@@ -164,12 +230,61 @@ module pio_engine (
             halted <= 0;
         end else if (running) begin
             if (pc_out_of_range) begin
+                stream_active <= 0;
+                phase_active <= 0;
                 running <= 0;
                 halted <= 1;
                 pin_oe <= 0;
                 hold_count <= 0;
                 sample_pending <= 0;
                 wait_active <= 0;
+            end else if (STREAM_ENABLED && stream_active) begin
+                if (stream_remaining != 0) begin
+                    stream_remaining <= stream_remaining - 1'b1;
+                end else begin
+                    pin_out <= (pin_out & ~(timed_clock_mask | timed_sample_mask)) |
+                               (stream_level[0] ? timed_clock_mask : 8'b0) |
+                               (stream_level[1] ? timed_sample_mask : 8'b0);
+                    stream_remaining <= stream_phase_length;
+                    stream_second <= !stream_second;
+                    if (stream_second) begin
+                        if (stream_last_bit) begin
+                            stream_finishing <= 1;
+                        end else begin
+                            stream_bit_index <= stream_bit_index + 1'b1;
+                            if (stream_bit_index[2:0] == 3'd7)
+                                stream_bytes_left <= stream_bytes_left - 1'b1;
+                            if (stream_bit_index == 4'd15)
+                                stream_address <= stream_address + 1'b1;
+                        end
+                    end
+                end
+                if (stream_complete) begin
+                    stream_active <= 0;
+                    pc <= {1'b0, stream_address} + 7'd1;
+                end
+            end else if (TIMED_PINS && phase_active) begin
+                if (phase_remaining == 0) begin
+                    // This edge is the first clock of the second phase.
+                    pin_out <= shift_clock ? (pin_out | timed_clock_mask)
+                                           : (pin_out & ~timed_clock_mask);
+                    phase_second <= 1;
+                    phase_remaining <= second_length;
+                    if (second_length == 0) begin
+                        if (shift_clock)
+                            shift_reg <= {pin_in[timed_sample_pin], shift_reg[7:1]};
+                        phase_active <= 0;
+                        pc <= pc + 1'b1;
+                    end
+                end else begin
+                    phase_remaining <= phase_remaining - 1'b1;
+                    if (phase_second && (phase_remaining == 1)) begin
+                        if (shift_clock)
+                            shift_reg <= {pin_in[timed_sample_pin], shift_reg[7:1]};
+                        phase_active <= 0;
+                        pc <= pc + 1'b1;
+                    end
+                end
             end else if (hold_count != 0) begin
                 hold_count <= hold_count - 1'b1;
                 if (hold_count == 1) begin
@@ -201,8 +316,76 @@ module pio_engine (
                         end
                     end
                     OP_DELAY, OP_NOP: begin
-                        hold_count <= delay;
-                        if (delay == 0) pc <= pc + 1'b1;
+                        if (STREAM_ENABLED && (opcode == OP_NOP) && (delay == 4'd2)) begin
+                            symbol_levels <= immediate;
+                            pc <= pc + 1'b1;
+                        end else if (STREAM_ENABLED && (opcode == OP_NOP) && (delay == 4'd3)) begin
+                            if ((immediate != 0) && (stream_end <= {1'b0, program_words}) &&
+                                (timed_clock_pin != timed_sample_pin)) begin
+                                stream_active <= 1;
+                                stream_second <= 0;
+                                stream_finishing <= 0;
+                                stream_address <= pc[5:0] + 1'b1;
+                                stream_bit_index <= 0;
+                                stream_bytes_left <= immediate;
+                                stream_remaining <= 0;
+                            end else begin
+                                running <= 0;
+                                halted <= 1;
+                                pin_oe <= 0;
+                            end
+                        end else if (TIMED_PINS && TIMED_PAIR && (opcode == OP_NOP) &&
+                            (delay[3:2] == 2'b01)) begin
+                            // E4-E7 set both pins on the same clock, preserve
+                            // the other outputs and use the final-phase timer.
+                            pin_out <= (pin_out & ~(timed_clock_mask | timed_sample_mask)) |
+                                       (delay[0] ? timed_clock_mask : 8'b0) |
+                                       (delay[1] ? timed_sample_mask : 8'b0);
+                            phase_remaining <= immediate;
+                            phase_active <= (immediate != 0);
+                            phase_second <= 1;
+                            shift_clock <= 0;
+                            if (immediate == 0) pc <= pc + 1'b1;
+                        end else if (TIMED_PINS && (opcode == OP_NOP) && delay[3]) begin
+                            if (delay[2:0] < 5) begin
+                                case (delay[2:0])
+                                    3'd0: begin
+                                        timed_clock_pin <= immediate[2:0];
+                                        timed_sample_pin <= immediate[5:3];
+                                    end
+                                    3'd1: timed_high0 <= immediate;
+                                    3'd2: timed_low0 <= immediate;
+                                    3'd3: timed_high1 <= immediate;
+                                    3'd4: timed_low1 <= immediate;
+                                    default: begin end
+                                endcase
+                                pc <= pc + 1'b1;
+                            end else begin
+                                phase_active <= 1;
+                                phase_second <= 0;
+                                shift_clock <= (delay[2:0] == 7);
+                                case (delay[2:0])
+                                    3'd5: begin
+                                        pin_out <= pin_out | timed_clock_mask;
+                                        phase_remaining <= timed_high0;
+                                        second_length <= timed_low0;
+                                    end
+                                    3'd6: begin
+                                        pin_out <= pin_out | timed_clock_mask;
+                                        phase_remaining <= timed_high1;
+                                        second_length <= timed_low1;
+                                    end
+                                    default: begin
+                                        pin_out <= immediate & ~timed_clock_mask;
+                                        phase_remaining <= timed_low0;
+                                        second_length <= timed_high0;
+                                    end
+                                endcase
+                            end
+                        end else begin
+                            hold_count <= delay;
+                            if (delay == 0) pc <= pc + 1'b1;
+                        end
                     end
                     OP_JUMP: pc <= {1'b0, immediate[5:0]};
                     OP_SET_EXPECT: begin
