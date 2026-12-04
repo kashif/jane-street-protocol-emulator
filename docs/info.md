@@ -2,8 +2,11 @@
 
 The design is a programmable, cycle-deterministic protocol engine. A
 receive-only host SPI interface loads a 64-word instruction memory, supplies
-TX bytes, starts execution and selects one of five parallel responses. The PIO
-engine controls the value and output-enable of all eight bidirectional pins.
+TX bytes, controls execution and FIFO state, configures input synchronization,
+and selects one of six parallel responses. The PIO engine controls the value
+and output-enable of all eight bidirectional pins. All eight `uio_in` inputs
+pass through a two-stage flip-flop synchronizer by default after reset, with
+optional per-pin bypass for synchronous loopback.
 
 Host SPI uses ui[0] as MOSI, ui[1] as active-low CS and ui[2] as SCLK. Frames
 have exactly 32 rising SCLK edges while CS is low, least-significant bit first.
@@ -23,7 +26,10 @@ timing are known.
 | 3 SELECT | [2:0] response selector |
 | 4 RX_POP | Remove the oldest received byte |
 | 5 LOAD_BEGIN | [6:0] expected program length, from 1 through 64 |
-| 6 LOAD_COMMIT | Arm the program only after a complete valid load |
+| 6 LOAD_COMMIT | Arm the program only after a complete valid load (aborts if sent while running) |
+| 7 STOP | Halt execution and release protocol pins while keeping the committed program armed |
+| 8 FIFO_CLEAR | [1:0] bit 0 clears TX FIFO, bit 1 clears RX FIFO (0 clears both) |
+| 9 SYNC_BYPASS | [7:0] per-pin bypass mask for the 2-FF `uio_in` input synchronizer (reset 0x00) |
 
 ## Instruction set
 
@@ -49,8 +55,15 @@ ignore the timing field.
 | B | Set loop count |
 | C | Decrement loop count and jump while nonzero |
 | D | Clear timeout flag |
-| E | No operation |
+| E | No operation (`E0`/`E1`) and extended timed-pin, timed-pair, and symbol-stream operations (`E2`–`EF`) |
 | F | Halt and release all protocol pins |
+
+Extended `0xE2`–`0xEF` operations are enabled by default in the canonical build:
+`E2xx` sets four packed two-bit symbol levels, `E3xx` streams `xx` little-endian
+packed data bytes inline from `imem`, `E4`–`E7` hold a two-pin output value for
+`1..256` clocks, `E8` selects the two pins, `E9`–`EC` configure four phase
+durations (`1..256` clocks), `ED`/`EE` emit timed two-phase pulses, and `EF`
+emits a clocked output phase and captures one input bit into the shift register.
 
 The TX and RX FIFOs each hold four bytes. LOAD_BEGIN stops execution, releases
 all pin output enables and invalidates the previous program. PROGRAM writes
@@ -71,6 +84,7 @@ uo[7:0] carries the response selected by command 3:
 | 2 | oldest RX FIFO byte |
 | 3 | seven-bit program counter (64 indicates fall-through past a full program) |
 | 4 | loader status |
+| 5 | input synchronizer bypass mask (`pin_sync_bypass`) |
 
 Status is {running, halted, wait_timeout, tx_full, tx_empty, rx_full, rx_empty,
 zero}. After reset the status is 0x0A because both FIFOs are empty.
@@ -80,11 +94,13 @@ LOAD_BEGIN clears a prior load error.
 
 ## Verification
 
-Run PATH="$PWD/.venv/bin:$PATH" make test from the repository root. The suite
-checks the architecture and host-software contracts, compares standalone RTL
-against the independent cycle model, sends real SPI frames through the Tiny
-Tapeout top level, and independently decodes its UART, SPI mode-0 and
-clock-stretching I2C behavior.
+Run `PATH="$PWD/.venv/bin:$PATH" make test` from the repository root. The suite
+checks the architecture and host-software contracts, proves seven RTL safety
+invariants via Yosys SAT (arbitrary power-up reset base case plus unbounded
+1-step k-induction), runs a 40-program randomized differential fuzzer against the
+unified cycle model, and exercises 49 end-to-end SPI cocotb tests covering
+UART TX/RX, FIFO-fed UART streaming, SPI mode-0, clock-stretching I2C, 1-Wire,
+JTAG, WS2812B, PS/2 RX, low-speed USB TX, and 10 Mbit/s Ethernet.
 
 ## External hardware
 

@@ -19,22 +19,54 @@ def uart_tx(value: int, *, pin: int = 0, bit_cycles: int = 8) -> list[int]:
 
 
 def uart_rx(*, pin: int = 0, bit_cycles: int = 8) -> list[int]:
-    """Receive an 8N1 byte after detecting its low start bit."""
+    """Receive an 8N1 byte after detecting an idle-high to low start bit."""
 
     if not 0 <= pin <= 7:
         raise ValueError("pin must be in 0..7")
-    if not 2 <= bit_cycles <= 10:
-        raise ValueError("bit_cycles must be in 2..10 for this example")
+    if not 2 <= bit_cycles <= 11:
+        raise ValueError("bit_cycles must be in 2..11 for this example")
     mask = 1 << pin
-    first_sample_delay = bit_cycles + bit_cycles // 2
+    # wait_mask consumes cycle 0 of the start bit, so delay B + B//2 - 1
+    # cycles to sample near the center of data bit 0.
+    first_sample_delay = bit_cycles + bit_cycles // 2 - 1
     program = [
         insn("set_oe", 0),
+        insn("set_expect", mask),
+        insn("wait_mask", mask),
         insn("set_expect", 0),
         insn("wait_mask", mask),
         insn("delay", duration=first_sample_delay),
     ]
     program.extend(insn("shift_in", pin, bit_cycles) for _ in range(8))
     program.extend((insn("push_rx"), insn("halt")))
+    return program
+
+
+def uart_tx_fifo(count: int, *, pin: int = 0, bit_cycles: int = 8) -> list[int]:
+    """Transmit `count` 8N1 UART bytes pulled from the TX FIFO."""
+
+    if not 1 <= count <= 255:
+        raise ValueError("count must be in 1..255")
+    if not 0 <= pin <= 7:
+        raise ValueError("pin must be in 0..7")
+    if not 2 <= bit_cycles <= 16:
+        raise ValueError("bit_cycles must be in 2..16")
+    mask = 1 << pin
+    program = [
+        insn("set_out", mask),
+        insn("set_oe", mask, bit_cycles),
+        insn("set_loop", count),
+    ]
+    byte_loop = len(program)
+    program.extend((
+        insn("load_tx"),
+        insn("set_out", 0, bit_cycles),
+        *(insn("shift_out", pin, bit_cycles) for _ in range(8)),
+        insn("set_out", mask, max(1, bit_cycles - 2)),
+        insn("loop_jnz", byte_loop),
+        insn("set_out", mask, bit_cycles),
+        insn("halt"),
+    ))
     return program
 
 

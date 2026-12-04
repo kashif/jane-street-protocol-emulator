@@ -24,16 +24,10 @@ module tb ();
   wire [7:0] uio_oe;
 
   tt_um_kashif_protocol_emulator
-`ifdef SYMBOL_TX_TEST
-  #(.TIMED_PINS(1'b1), .SYMBOL_TX(1'b1)
-`ifdef TIMED_PAIR_TEST
-    , .TIMED_PAIR(1'b1)
+`ifndef GL_TEST
+`ifdef TIMED_PINS_VAL
+  #(.TIMED_PINS(`TIMED_PINS_VAL), .TIMED_PAIR(`TIMED_PAIR_VAL), .SYMBOL_TX(`SYMBOL_TX_VAL))
 `endif
-  )
-`elsif TIMED_PAIR_TEST
-  #(.TIMED_PINS(1'b1), .TIMED_PAIR(1'b1))
-`elsif TIMED_PINS_TEST
-  #(.TIMED_PINS(1'b1))
 `endif
   user_project (
       .ui_in  (ui_in),    // Dedicated inputs

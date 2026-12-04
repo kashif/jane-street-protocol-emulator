@@ -26,10 +26,17 @@ for the model and RTL evidence.
 - [x] Snapshot the timed-pin ISA and evaluate the reserved PS/2 RX workload.
   The [PS/2 experiment](architecture/experiments/0009-ps2-generalization.md)
   passes five RTL and routed-netlist cases using a 20-word receiver.
-- [x] Finish the timed-pin GDS flow and independent Tiny Tapeout precheck.
+- [x] Complete timed-pin GDS flow and independent Tiny Tapeout precheck.
   LibreLane completed with zero Magic DRC and LVS errors, and the final GDS
   passed precheck.
-- [ ] Decide whether to enable timed pins by default after both gates.
+- [x] Enable timed pins, timed pair, and symbol streaming by default in RTL and tests.
+- [x] Harden v1 silicon safety and verification:
+  - Added 2-FF `uio_in` input synchronizers (enabled by default, per-pin bypass via `CMD_SYNC_BYPASS`).
+  - Added `CMD_STOP` and `CMD_FIFO_CLEAR`, fixed Verilator `OP_HALT` lint warning, fixed `uart_rx` off-by-1 sample timing, and fixed stray `LOAD_COMMIT` during execution (caught by Yosys SAT k-induction).
+  - Unified `SymbolMachine` model + `disassemble_instruction` / `disassemble_program`.
+  - Added Yosys SAT formal safety proofs (`formal/verify_invariants.py`), 40-trial randomized differential fuzzer (`test/pio/test_pio.py`), and `uart_rx` + FIFO `uart_tx_fifo` + `STOP`/`FIFO_CLEAR`/`SYNC_BYPASS` cocotb tests (`49/49` passing).
+- [ ] Re-run CMOS5L GDS + precheck on hardened v1 (or proceed directly to Experiment 0014 v2 multi-tile architecture).
+- [ ] Evaluate [Experiment 0014](architecture/experiments/0014-frostbite-v2-architecture.md) (Frostbite-inspired 2-tile pin-owned v2 architecture with conditional branches, clock prescaler, MSB/LSB + open-drain shift, and larger storage).
 - [ ] Prepare the public submission package, including the example programs,
   verification write-up, and AI-assisted workflow disclosure.
 - [ ] Publish the repository once we are satisfied with the design and submission package.
@@ -61,7 +68,8 @@ for the model and RTL evidence.
 - [x] Record routed IHP area and timing for the combined symbol-stream variant.
   The 8x4 run meets 50 MHz, reports zero detailed-router violations and
   passes all 43 routed-netlist functional tests.
-- [ ] Complete symbol-stream GDS export and independent precheck.
-  The LibreLane run resumed from the verified routed state.
+- [x] Complete symbol-stream GDS export and independent precheck.
+  The combined build from `f887e6a` with all three experimental parameters
+  enabled passed Magic DRC, LVS and independent Tiny Tapeout precheck.
 - Keep USB receive, enumeration, electrical compliance, Ethernet link bring-up
   and receive as optional future work.

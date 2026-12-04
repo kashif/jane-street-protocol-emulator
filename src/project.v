@@ -2,9 +2,9 @@
 `default_nettype none
 
 module tt_um_kashif_protocol_emulator #(
-    parameter TIMED_PINS = 1'b0,
-    parameter TIMED_PAIR = 1'b0,
-    parameter SYMBOL_TX = 1'b0
+    parameter TIMED_PINS = 1'b1,
+    parameter TIMED_PAIR = 1'b1,
+    parameter SYMBOL_TX = 1'b1
 ) (
     input  wire [7:0] ui_in,
     output wire [7:0] uo_out,
@@ -22,6 +22,9 @@ module tt_um_kashif_protocol_emulator #(
     localparam [3:0] CMD_RX_POP  = 4'h4;
     localparam [3:0] CMD_LOAD_BEGIN  = 4'h5;
     localparam [3:0] CMD_LOAD_COMMIT = 4'h6;
+    localparam [3:0] CMD_STOP        = 4'h7;
+    localparam [3:0] CMD_FIFO_CLEAR  = 4'h8;
+    localparam [3:0] CMD_SYNC_BYPASS = 4'h9;
 
     wire [31:0] frame_data;
     wire frame_valid;
@@ -41,9 +44,35 @@ module tt_um_kashif_protocol_emulator #(
                    program_write_valid;
     wire start = frame_valid && (command == CMD_START) &&
                  program_ready && !load_active;
-    wire abort_execution = frame_valid && (command == CMD_LOAD_BEGIN);
+    wire stop_execution = frame_valid && (command == CMD_STOP);
+    wire abort_execution = frame_valid &&
+                           ((command == CMD_LOAD_BEGIN) || (command == CMD_LOAD_COMMIT));
     wire host_tx_we = frame_valid && (command == CMD_TX_PUSH);
     wire host_rx_pop = frame_valid && (command == CMD_RX_POP);
+    wire fifo_clear_cmd = frame_valid && (command == CMD_FIFO_CLEAR);
+    wire clear_both_fifos = (frame_data[1:0] == 2'b00);
+    wire tx_clear = fifo_clear_cmd && (clear_both_fifos || frame_data[0]);
+    wire rx_clear = fifo_clear_cmd && (clear_both_fifos || frame_data[1]);
+
+    // Two-stage synchronizer for external protocol inputs, enabled on all
+    // pins after reset and optionally bypassable per pin via CMD_SYNC_BYPASS.
+    reg [7:0] uio_in_sync0;
+    reg [7:0] uio_in_sync1;
+    reg [7:0] pin_sync_bypass;
+    always @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            uio_in_sync0 <= 8'd0;
+            uio_in_sync1 <= 8'd0;
+            pin_sync_bypass <= 8'd0;
+        end else begin
+            uio_in_sync0 <= uio_in;
+            uio_in_sync1 <= uio_in_sync0;
+            if (frame_valid && (command == CMD_SYNC_BYPASS))
+                pin_sync_bypass <= frame_data[7:0];
+        end
+    end
+    wire [7:0] synced_pin_in = (pin_sync_bypass & uio_in) |
+                               (~pin_sync_bypass & uio_in_sync1);
 
     host_spi u_host_spi (
         .clk(clk), .rst_n(rst_n),
@@ -65,11 +94,13 @@ module tt_um_kashif_protocol_emulator #(
         .clk(clk), .rst_n(rst_n),
         .prog_we(prog_we), .prog_addr(frame_data[27:22]),
         .prog_data(frame_data[21:6]), .start(start),
+        .stop_execution(stop_execution),
         .abort_execution(abort_execution),
         .program_words(expected_words),
-        .pin_in(uio_in),
+        .pin_in(synced_pin_in),
         .host_tx_we(host_tx_we), .host_tx_data(frame_data[7:0]),
         .host_rx_pop(host_rx_pop), .host_rx_data(host_rx_data),
+        .tx_clear(tx_clear), .rx_clear(rx_clear),
         .tx_empty(tx_empty), .tx_full(tx_full),
         .rx_empty(rx_empty), .rx_full(rx_full),
         .pin_out(pin_out), .pin_oe(pin_oe), .sample_data(sample_data),
@@ -137,9 +168,28 @@ module tt_um_kashif_protocol_emulator #(
                     (response_select == 3'd2) ? host_rx_data :
                     (response_select == 3'd3) ? {1'b0, pc} :
                     (response_select == 3'd4) ? loader_status :
+                    (response_select == 3'd5) ? pin_sync_bypass :
                                                 8'd0;
     assign uio_out = pin_out;
     assign uio_oe = pin_oe;
 
     wire _unused = &{ena, ui_in[7:3], 1'b0};
+
+`ifdef FORMAL
+    always @(*) begin
+        // 1. Every protocol pin must be high-Z whenever the engine is not running.
+        assert (running || (uio_oe == 8'd0));
+        // 2. Every protocol pin must be high-Z whenever halted.
+        assert (!halted || (uio_oe == 8'd0));
+        // 3. Active program load stops execution, disarms program_ready, and releases pins.
+        assert (!load_active || (!running && (uio_oe == 8'd0) && !program_ready));
+        // 4. Engine can never run without a committed valid program load.
+        assert (program_ready || !running);
+        // 5. running and halted are mutually exclusive.
+        assert (!(running && halted));
+        // 6. Declared length is strictly bounded whenever loading or armed.
+        assert (!(load_active || program_ready) ||
+                ((expected_words >= 7'd1) && (expected_words <= 7'd64)));
+    end
+`endif
 endmodule

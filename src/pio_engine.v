@@ -2,9 +2,9 @@
 `default_nettype none
 
 module pio_engine #(
-    parameter TIMED_PINS = 1'b0,
-    parameter TIMED_PAIR = 1'b0,
-    parameter SYMBOL_TX = 1'b0
+    parameter TIMED_PINS = 1'b1,
+    parameter TIMED_PAIR = 1'b1,
+    parameter SYMBOL_TX = 1'b1
 ) (
     input  wire        clk,
     input  wire        rst_n,
@@ -12,12 +12,15 @@ module pio_engine #(
     input  wire [5:0]  prog_addr,
     input  wire [15:0] prog_data,
     input  wire        start,
+    input  wire        stop_execution,
     input  wire        abort_execution,
     input  wire [6:0]  program_words,
     input  wire [7:0]  pin_in,
     input  wire        host_tx_we,
     input  wire [7:0]  host_tx_data,
     input  wire        host_rx_pop,
+    input  wire        tx_clear,
+    input  wire        rx_clear,
     output wire [7:0]  host_rx_data,
     output wire        tx_empty,
     output wire        tx_full,
@@ -101,13 +104,13 @@ module pio_engine #(
                          (stream_phase_length == 0)) ||
                         (stream_finishing && (stream_remaining == 1));
     // FIFO strobes must follow the same execution priority as the datapath.
-    wire engine_ready = running && !abort_execution && !prog_we && !start &&
+    wire engine_ready = running && !abort_execution && !stop_execution && !prog_we && !start &&
                         !pc_out_of_range && (hold_count == 0) &&
                         !(TIMED_PINS && phase_active) && !(STREAM_ENABLED && stream_active);
-    wire tx_push = host_tx_we && !tx_full;
-    wire tx_pop = engine_ready && (opcode == OP_LOAD_TX) && !tx_empty;
-    wire rx_push = engine_ready && (opcode == OP_PUSH_RX) && !rx_full;
-    wire rx_pop = host_rx_pop && !rx_empty;
+    wire tx_push = host_tx_we && !tx_full && !tx_clear;
+    wire tx_pop = engine_ready && (opcode == OP_LOAD_TX) && !tx_empty && !tx_clear;
+    wire rx_push = engine_ready && (opcode == OP_PUSH_RX) && !rx_full && !rx_clear;
+    wire rx_pop = host_rx_pop && !rx_empty && !rx_clear;
 
     assign tx_empty = (tx_count == 0);
     assign tx_full = (tx_count == 4);
@@ -124,29 +127,41 @@ module pio_engine #(
             rx_rd_ptr <= 0;
             rx_count <= 0;
         end else begin
-            if (tx_push) begin
-                tx_mem[tx_wr_ptr] <= host_tx_data;
-                tx_wr_ptr <= tx_wr_ptr + 1'b1;
+            if (tx_clear) begin
+                tx_wr_ptr <= 0;
+                tx_rd_ptr <= 0;
+                tx_count <= 0;
+            end else begin
+                if (tx_push) begin
+                    tx_mem[tx_wr_ptr] <= host_tx_data;
+                    tx_wr_ptr <= tx_wr_ptr + 1'b1;
+                end
+                if (tx_pop)
+                    tx_rd_ptr <= tx_rd_ptr + 1'b1;
+                case ({tx_push, tx_pop})
+                    2'b10: tx_count <= tx_count + 1'b1;
+                    2'b01: tx_count <= tx_count - 1'b1;
+                    default: tx_count <= tx_count;
+                endcase
             end
-            if (tx_pop)
-                tx_rd_ptr <= tx_rd_ptr + 1'b1;
-            case ({tx_push, tx_pop})
-                2'b10: tx_count <= tx_count + 1'b1;
-                2'b01: tx_count <= tx_count - 1'b1;
-                default: tx_count <= tx_count;
-            endcase
 
-            if (rx_push) begin
-                rx_mem[rx_wr_ptr] <= shift_reg;
-                rx_wr_ptr <= rx_wr_ptr + 1'b1;
+            if (rx_clear) begin
+                rx_wr_ptr <= 0;
+                rx_rd_ptr <= 0;
+                rx_count <= 0;
+            end else begin
+                if (rx_push) begin
+                    rx_mem[rx_wr_ptr] <= shift_reg;
+                    rx_wr_ptr <= rx_wr_ptr + 1'b1;
+                end
+                if (rx_pop)
+                    rx_rd_ptr <= rx_rd_ptr + 1'b1;
+                case ({rx_push, rx_pop})
+                    2'b10: rx_count <= rx_count + 1'b1;
+                    2'b01: rx_count <= rx_count - 1'b1;
+                    default: rx_count <= rx_count;
+                endcase
             end
-            if (rx_pop)
-                rx_rd_ptr <= rx_rd_ptr + 1'b1;
-            case ({rx_push, rx_pop})
-                2'b10: rx_count <= rx_count + 1'b1;
-                2'b01: rx_count <= rx_count - 1'b1;
-                default: rx_count <= rx_count;
-            endcase
         end
     end
 
@@ -191,6 +206,15 @@ module pio_engine #(
             phase_active <= 0;
             running <= 0;
             halted <= 0;
+            pin_oe <= 0;
+            hold_count <= 0;
+            sample_pending <= 0;
+            wait_active <= 0;
+        end else if (stop_execution) begin
+            stream_active <= 0;
+            phase_active <= 0;
+            running <= 0;
+            halted <= 1;
             pin_oe <= 0;
             hold_count <= 0;
             sample_pending <= 0;
@@ -409,7 +433,7 @@ module pio_engine #(
                         end
                     end
                     OP_LOAD_TX: begin
-                        if (!tx_empty) begin
+                        if (!tx_empty && !tx_clear) begin
                             shift_reg <= tx_mem[tx_rd_ptr];
                             pc <= pc + 1'b1;
                         end
@@ -427,7 +451,7 @@ module pio_engine #(
                         if (delay == 0) pc <= pc + 1'b1;
                     end
                     OP_PUSH_RX: begin
-                        if (!rx_full)
+                        if (!rx_full && !rx_clear)
                             pc <= pc + 1'b1;
                     end
                     OP_SET_LOOP: begin
@@ -448,6 +472,11 @@ module pio_engine #(
                         wait_timeout <= 0;
                         pc <= pc + 1'b1;
                     end
+                    OP_HALT: begin
+                        running <= 0;
+                        halted <= 1;
+                        pin_oe <= 0;
+                    end
                     default: begin
                         running <= 0;
                         halted <= 1;
@@ -457,4 +486,15 @@ module pio_engine #(
             end
         end
     end
+
+`ifdef FORMAL
+    always @(*) begin
+        // FIFO counters stay strictly within 0..4 under all push/pop/clear combinations.
+        assert (tx_count <= 3'd4);
+        assert (rx_count <= 3'd4);
+        // Inactive or halted engine always releases every protocol pin.
+        assert (running || (pin_oe == 8'd0));
+        assert (!(running && halted));
+    end
+`endif
 endmodule

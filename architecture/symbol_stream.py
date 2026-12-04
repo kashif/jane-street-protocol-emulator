@@ -2,15 +2,21 @@
 
 from collections import deque
 
-from architecture.density import TimedPins
+from architecture.density import TimedPair
 
 
-class SymbolMachine(TimedPins):
+class SymbolMachine(TimedPair):
     def start(self):
         super().start()
         self.stream = deque()
         self.levels = 0
         self.stream_end = 0
+
+    def stop(self):
+        super().stop()
+        self.stream.clear()
+        self.phases.clear()
+        self.phase_left = 0
 
     def step(self, pin_in):
         if self.running and self.stream:

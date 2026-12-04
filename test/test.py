@@ -20,7 +20,7 @@ from architecture.pio_isa import OPCODES, instruction
 from architecture.pio_machine import PioMachine
 from software.ethernet_10bt import preamble_sfd as ethernet_preamble_sfd
 from software.ethernet_10bt import minimum_frame_program
-from software.examples import i2c_write, spi_mode0_tx, uart_tx
+from software.examples import i2c_write, spi_mode0_tx, uart_rx, uart_tx, uart_tx_fifo
 from software.held_out import jtag_scan_dr, onewire_read_slot, ws2812b_tx
 from software.ps2 import decode_frame as decode_ps2_frame, receive_frame as receive_ps2_frame
 from software.stream_examples import ws2812b_stream_pixel
@@ -30,18 +30,21 @@ from software.usb_ls import data0_timed_pair
 from software.usb_ls import handshake as usb_ls_handshake
 from software.protocol_engine import (
     Response,
+    fifo_clear_frame,
     load_begin_frame,
     load_commit_frame,
     program_frame,
     rx_pop_frame,
     select_frame,
     start_frame,
+    stop_frame,
+    sync_bypass_frame,
     tx_push_frame,
 )
 
-TIMED_PINS_ENABLED = os.getenv("TIMED_PINS") == "1"
-TIMED_PAIR_ENABLED = os.getenv("TIMED_PAIR") == "1"
-SYMBOL_TX_ENABLED = os.getenv("SYMBOL_TX") == "1"
+TIMED_PINS_ENABLED = os.getenv("TIMED_PINS", "1") == "1"
+TIMED_PAIR_ENABLED = os.getenv("TIMED_PAIR", "1") == "1"
+SYMBOL_TX_ENABLED = os.getenv("SYMBOL_TX", "1") == "1"
 
 
 def set_spi(dut, *, mosi=0, cs=1, sclk=0):
@@ -782,6 +785,21 @@ async def test_load_begin_aborts_execution_and_reset_clears_loader(dut):
     assert int(dut.uio_oe.value) == 0
     assert await read_response(dut, Response.LOADER) == 0x40
 
+    # A stray LOAD_COMMIT while running poisons the loader, stops execution,
+    # and immediately releases every protocol pin.
+    await load_program(dut, looping_program)
+    await spi_frame(dut, select_frame(Response.STATUS))
+    await start_example(dut)
+    await ClockCycles(dut.clk, 4)
+    await ReadOnly()
+    assert int(dut.uo_out.value) & 0x80
+    assert int(dut.uio_oe.value) == 0xFF
+    await FallingEdge(dut.clk)
+    await spi_frame(dut, load_commit_frame())
+    assert not (int(dut.uo_out.value) & 0x80)
+    assert int(dut.uio_oe.value) == 0
+    assert await read_response(dut, Response.LOADER) == 0x80
+
     await reset(dut)
     assert int(dut.uio_oe.value) == 0
     assert await read_response(dut, Response.LOADER) == 0
@@ -883,6 +901,7 @@ async def test_spi_program_start_and_responses_match_model(dut):
     ]
     model = PioMachine()
     model.load_program(words)
+    await spi_frame(dut, sync_bypass_frame(0xFF))
     await load_program(dut, words)
     await start_aligned(dut, model)
 
@@ -931,6 +950,7 @@ async def test_spi_tx_rx_fifos_and_shift_loop_match_model(dut):
     model.load_program(words)
     assert model.tx_push(0xA5)
 
+    await spi_frame(dut, sync_bypass_frame(0xFF))
     await load_program(dut, words)
     await spi_frame(dut, tx_push_frame(0xA5))
     await start_aligned(dut, model)
@@ -1124,3 +1144,168 @@ async def test_i2c_example_against_independent_stretching_target(dut, acknowledg
     assert status & 0x40, "I2C program did not halt"
     assert not (status & 0x20), "I2C clock stretch timed out"
     assert await read_response(dut, Response.SAMPLE) == int(not acknowledge)
+
+
+@cocotb.test()
+@cocotb.parametrize(bit_cycles=[2, 4, 8])
+async def test_uart_rx_example_against_independent_transmitter(dut, bit_cycles):
+    """Independent time-based UART transmitter feeding the 2-FF synchronized pin."""
+    cocotb.start_soon(Clock(dut.clk, 20, unit="ns").start())
+    await reset(dut)
+
+    value = 0xA5 if bit_cycles == 4 else (0x3C if bit_cycles == 8 else 0x5A)
+    dut.uio_in.value = 1  # Idle high
+    await load_program(dut, uart_rx(pin=0, bit_cycles=bit_cycles))
+    await start_example(dut)
+
+    # Hold idle high for a few cycles, then emit 8N1 frame LSB-first.
+    await ClockCycles(dut.clk, 6)
+    frame_bits = [0, *((value >> bit) & 1 for bit in range(8)), 1]
+    for level in frame_bits:
+        dut.uio_in.value = level
+        await ClockCycles(dut.clk, bit_cycles)
+    dut.uio_in.value = 1
+
+    for _ in range(32):
+        await RisingEdge(dut.clk)
+        await ReadOnly()
+        if int(dut.uo_out.value) & 0x40:
+            break
+        await FallingEdge(dut.clk)
+    else:
+        raise AssertionError("UART RX program did not halt")
+    await FallingEdge(dut.clk)
+
+    assert await read_response(dut, Response.RX_DATA) == value
+
+
+@cocotb.test()
+async def test_uart_tx_fifo_multi_byte_stream(dut):
+    """Stream four distinct bytes from the TX FIFO through one compact program."""
+    cocotb.start_soon(Clock(dut.clk, 20, unit="ns").start())
+    await reset(dut)
+
+    payload = [0x55, 0xA5, 0x00, 0xFF]
+    bit_cycles = 4
+    await load_program(dut, uart_tx_fifo(len(payload), bit_cycles=bit_cycles))
+    for byte in payload:
+        await spi_frame(dut, tx_push_frame(byte))
+    await start_example(dut)
+
+    trace = []
+    for _ in range(400):
+        await RisingEdge(dut.clk)
+        await ReadOnly()
+        if int(dut.uo_out.value) & 0x40:
+            assert int(dut.uio_oe.value) == 0
+            break
+        trace.append((int(dut.uio_out.value) & 1, int(dut.uio_oe.value) & 1))
+        await FallingEdge(dut.clk)
+    else:
+        raise AssertionError("FIFO UART TX did not halt")
+
+    # Independent frame decoder over the captured waveform.
+    decoded = []
+    index = 0
+    while index < len(trace) and not trace[index][1]:
+        index += 1
+    for _ in payload:
+        while index < len(trace) and trace[index][0]:
+            index += 1
+        assert index < len(trace), "missing start bit"
+        sample = index + bit_cycles // 2
+        assert trace[sample][0] == 0
+        byte = sum(trace[sample + (bit + 1) * bit_cycles][0] << bit for bit in range(8))
+        assert trace[sample + 9 * bit_cycles][0] == 1
+        decoded.append(byte)
+        index = sample + 9 * bit_cycles
+    assert decoded == payload
+
+
+@cocotb.test()
+async def test_stop_and_fifo_clear_commands(dut):
+    """CMD_STOP halts without losing program_ready; CMD_FIFO_CLEAR clears TX/RX."""
+    cocotb.start_soon(Clock(dut.clk, 20, unit="ns").start())
+    await reset(dut)
+
+    # Program that drives all pins and blocks indefinitely on wait_mask.
+    program = [
+        instruction("set_out", 0xAA),
+        instruction("set_oe", 0xFF),
+        instruction("set_expect", 0x01),
+        instruction("wait_mask", 0x01),
+        instruction("halt"),
+    ]
+    await load_program(dut, program)
+    await spi_frame(dut, tx_push_frame(0x11))
+    await spi_frame(dut, tx_push_frame(0x22))
+    await start_example(dut)
+    await ClockCycles(dut.clk, 6)
+    await ReadOnly()
+    assert int(dut.uo_out.value) & 0x80
+    assert int(dut.uio_oe.value) == 0xFF
+    await FallingEdge(dut.clk)
+
+    # STOP must halt, release all pins, and keep program_ready armed.
+    await spi_frame(dut, stop_frame())
+    status = await read_response(dut, Response.STATUS)
+    assert status & 0x40 and not (status & 0x80)
+    assert int(dut.uio_oe.value) == 0
+    assert await read_response(dut, Response.LOADER) == 0x20
+
+    # START restarts the same program without reloading.
+    await spi_frame(dut, select_frame(Response.STATUS))
+    await start_example(dut)
+    await ClockCycles(dut.clk, 4)
+    await ReadOnly()
+    assert int(dut.uio_oe.value) == 0xFF
+    await FallingEdge(dut.clk)
+    await spi_frame(dut, stop_frame())
+
+    # Clear TX FIFO selectively and verify tx_empty becomes 1.
+    status = await read_response(dut, Response.STATUS)
+    assert not (status & 0x08)
+    await spi_frame(dut, fifo_clear_frame(tx=True, rx=False))
+    status = await read_response(dut, Response.STATUS)
+    assert status & 0x08
+
+    # Populate RX FIFO via a small program, then clear RX FIFO selectively.
+    await load_program(dut, [instruction("load_tx"), instruction("push_rx"), instruction("halt")])
+    await spi_frame(dut, tx_push_frame(0x7E))
+    await start_example(dut)
+    await ClockCycles(dut.clk, 6)
+    assert await read_response(dut, Response.RX_DATA) == 0x7E
+    await spi_frame(dut, fifo_clear_frame(tx=False, rx=True))
+    status = await read_response(dut, Response.STATUS)
+    assert status & 0x02
+    assert await read_response(dut, Response.RX_DATA) == 0
+
+
+@cocotb.test()
+async def test_pin_input_synchronizer_and_bypass(dut):
+    """Verify default 2-FF input synchronization and per-pin bypass."""
+    cocotb.start_soon(Clock(dut.clk, 20, unit="ns").start())
+    await reset(dut)
+
+    # Default after reset: all 8 pins synchronized (bypass mask == 0x00).
+    assert await read_response(dut, Response.SYNC_BYPASS) == 0x00
+    await load_program(dut, [instruction("sample", 0xFF), instruction("halt")])
+
+    # Change uio_in right before the first execution cycle: synchronized pins
+    # must still read 0 on cycle 0, while bypassed pins read the new value immediately.
+    await spi_frame(dut, sync_bypass_frame(0x0F))
+    assert await read_response(dut, Response.SYNC_BYPASS) == 0x0F
+    await spi_frame(dut, select_frame(Response.STATUS))
+    dut.uio_in.value = 0x00
+    await ClockCycles(dut.clk, 4)
+    await start_example(dut)
+    dut.uio_in.value = 0xFF
+    await ClockCycles(dut.clk, 3)
+    # Lower nibble (bypassed) saw 0xF on cycle 0; upper nibble (2-FF synced) still saw 0x0.
+    assert await read_response(dut, Response.SAMPLE) == 0x0F
+
+    # After >= 2 cycles of stable uio_in=0xFF, all 8 bits propagate through the synchronizer.
+    await spi_frame(dut, select_frame(Response.STATUS))
+    await start_example(dut)
+    await ClockCycles(dut.clk, 3)
+    assert await read_response(dut, Response.SAMPLE) == 0xFF

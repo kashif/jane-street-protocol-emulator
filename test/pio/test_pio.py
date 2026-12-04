@@ -1,3 +1,5 @@
+import random
+
 import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import ClockCycles, FallingEdge, ReadOnly, RisingEdge
@@ -6,6 +8,9 @@ from architecture.candidates import PioCandidate
 from architecture.pio_isa import OPCODES, encode_program, instruction
 from architecture.pio_machine import PioMachine
 from architecture.protocols import SEARCH_SCENARIOS
+from architecture.symbol_stream import SymbolMachine
+from software.symbol_stream import symbol_stream
+from software.timed_pair import hold_pair, select_pair
 
 
 async def reset(dut):
@@ -13,12 +18,15 @@ async def reset(dut):
     dut.prog_addr.value = 0
     dut.prog_data.value = 0
     dut.start.value = 0
+    dut.stop_execution.value = 0
     dut.abort_execution.value = 0
     dut.program_words.value = 64
     dut.pin_in.value = 0xFF
     dut.host_tx_we.value = 0
     dut.host_tx_data.value = 0
     dut.host_rx_pop.value = 0
+    dut.tx_clear.value = 0
+    dut.rx_clear.value = 0
     dut.rst_n.value = 0
     await ClockCycles(dut.clk, 4)
     dut.rst_n.value = 1
@@ -75,7 +83,7 @@ async def test_program_counter_halts_after_full_memory(dut):
 @cocotb.test()
 async def test_host_control_suppresses_fifo_instructions(dut):
     cocotb.start_soon(Clock(dut.clk, 20, unit="ns").start())
-    for signal in (dut.start, dut.abort_execution, dut.prog_we):
+    for signal in (dut.start, dut.stop_execution, dut.abort_execution, dut.prog_we):
         for opcode in ("load_tx", "push_rx"):
             await reset(dut)
             await load(dut, [instruction(opcode)])
@@ -222,3 +230,150 @@ async def test_wait_and_timeout_match_machine_model(dut):
                 break
         assert expected.halted
         assert expected.wait_timeout is (not satisfy)
+
+
+def _random_program(rng: random.Random) -> list[int]:
+    """Generate a bounded program covering base, timed-pin, timed-pair, and symbol-stream opcodes."""
+    target_len = rng.randint(8, 36)
+    words: list[int] = []
+    # Optional timed-pin / timed-pair setup so extended opcodes exercise small phase counts.
+    if rng.random() < 0.7:
+        p0 = rng.randint(0, 7)
+        p1 = (p0 + rng.randint(1, 7)) % 8
+        words.extend((
+            select_pair(p0, p1),
+            0xE900 | rng.randint(0, 3),
+            0xEA00 | rng.randint(0, 3),
+            0xEB00 | rng.randint(0, 3),
+            0xEC00 | rng.randint(0, 3),
+        ))
+    while len(words) < target_len - 1:
+        kind = rng.choice((
+            "set_out", "set_oe", "sample", "delay", "set_expect", "wait_mask",
+            "load_tx", "shift_out", "shift_in", "push_rx", "set_loop", "loop_jnz",
+            "clear_flags", "nop", "pulse", "shift_clock", "hold_pair", "symbol_stream",
+            "jump",
+        ))
+        dur = rng.randint(1, 4)
+        if kind in ("set_out", "set_oe", "sample", "set_expect"):
+            words.append(instruction(kind, rng.randint(0, 255), duration=dur))
+        elif kind == "delay":
+            words.append(instruction("delay", 0, duration=dur))
+        elif kind == "nop":
+            words.append(instruction("nop", 0, duration=rng.randint(1, 2)))
+        elif kind == "wait_mask":
+            # Use finite timeout (dur >= 2 -> delay >= 1) so fuzz programs make progress.
+            words.append(instruction("wait_mask", rng.randint(0, 255), duration=rng.randint(2, 5)))
+        elif kind in ("load_tx", "push_rx", "clear_flags"):
+            words.append(instruction(kind))
+        elif kind in ("shift_out", "shift_in"):
+            words.append(instruction(kind, rng.randint(0, 7), duration=dur))
+        elif kind == "set_loop":
+            words.append(instruction("set_loop", rng.randint(0, 4), duration=dur))
+        elif kind == "loop_jnz":
+            target = rng.randint(0, len(words)) if words else 0
+            words.append(instruction("loop_jnz", target))
+        elif kind == "jump":
+            # Forward-only or self-bounded jump to avoid infinite loops in fuzzing.
+            target = min(target_len - 1, len(words) + rng.randint(1, 3))
+            words.append(instruction("jump", target))
+        elif kind == "pulse":
+            words.append(rng.choice((0xED00, 0xEE00)))
+        elif kind == "shift_clock":
+            words.append(0xEF00 | rng.randint(0, 255))
+        elif kind == "hold_pair":
+            words.append(hold_pair(rng.randint(0, 3), rng.randint(1, 4)))
+        elif kind == "symbol_stream":
+            if len(words) + 10 < target_len:
+                nbytes = rng.randint(1, 4)
+                p0 = rng.randint(0, 7)
+                p1 = (p0 + rng.randint(1, 7)) % 8
+                data = bytes(rng.randint(0, 255) for _ in range(nbytes))
+                words.extend(symbol_stream(
+                    data,
+                    pins=(p0, p1),
+                    zero=((rng.randint(0, 3), rng.randint(1, 3)), (rng.randint(0, 3), rng.randint(1, 3))),
+                    one=((rng.randint(0, 3), rng.randint(1, 3)), (rng.randint(0, 3), rng.randint(1, 3))),
+                ))
+    if rng.random() < 0.85:
+        words.append(instruction("halt"))
+    return words[:64]
+
+
+@cocotb.test()
+async def test_random_programs_match_unified_model(dut):
+    """Differential fuzzer: 40 random programs + FIFO traffic + mid-run stops/clears."""
+    cocotb.start_soon(Clock(dut.clk, 20, unit="ns").start())
+    rng = random.Random(20261203)
+    await reset(dut)
+
+    for trial in range(40):
+        words = _random_program(rng)
+        model = SymbolMachine()
+        model.load_program(words)
+        dut.program_words.value = len(words)
+        await load(dut, words)
+
+        # Clear FIFOs cleanly between trials and seed random TX bytes.
+        await FallingEdge(dut.clk)
+        dut.tx_clear.value = 1
+        dut.rx_clear.value = 1
+        await RisingEdge(dut.clk)
+        await FallingEdge(dut.clk)
+        dut.tx_clear.value = 0
+        dut.rx_clear.value = 0
+
+        for _ in range(rng.randint(0, 4)):
+            byte = rng.randint(0, 255)
+            model.tx_push(byte)
+            dut.host_tx_data.value = byte
+            dut.host_tx_we.value = 1
+            await RisingEdge(dut.clk)
+            await FallingEdge(dut.clk)
+            dut.host_tx_we.value = 0
+
+        model.start()
+        dut.start.value = 1
+        await RisingEdge(dut.clk)
+        await FallingEdge(dut.clk)
+        dut.start.value = 0
+
+        stop_cycle = rng.randint(15, 70) if trial % 5 == 4 else -1
+        for cycle in range(96):
+            pin_in = rng.randint(0, 255)
+            do_stop = cycle == stop_cycle
+            do_tx_push = (not do_stop) and (rng.random() < 0.25)
+            do_rx_pop = (not do_stop) and (rng.random() < 0.25)
+            tx_byte = rng.randint(0, 255)
+
+            dut.pin_in.value = pin_in
+            dut.stop_execution.value = int(do_stop)
+            dut.host_tx_we.value = int(do_tx_push)
+            dut.host_tx_data.value = tx_byte
+            dut.host_rx_pop.value = int(do_rx_pop)
+
+            if do_stop:
+                model.stop()
+                expected = model.snapshot()
+            else:
+                # RTL checks FIFO full/empty BEFORE simultaneous push/pop.
+                was_tx_full = len(model.tx_fifo) == model.FIFO_DEPTH
+                was_rx_empty = not model.rx_fifo
+                expected = model.step(pin_in)
+                if do_tx_push and not was_tx_full:
+                    model.tx_fifo.append(tx_byte)
+                if do_rx_pop and not was_rx_empty:
+                    model.rx_fifo.pop(0)
+                expected = model.snapshot()
+
+            await RisingEdge(dut.clk)
+            await ReadOnly()
+            assert_machine_state(dut, expected, f"trial={trial} cycle={cycle}")
+            await FallingEdge(dut.clk)
+
+            dut.stop_execution.value = 0
+            dut.host_tx_we.value = 0
+            dut.host_rx_pop.value = 0
+
+            if expected.halted:
+                break

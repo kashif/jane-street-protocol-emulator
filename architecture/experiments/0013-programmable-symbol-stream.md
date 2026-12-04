@@ -58,11 +58,15 @@ of mapped cell area, compared with 130,556 µm² for timed pair alone.
 | Worst hold slack across configured corners | +0.109 ns |
 | Detailed-router DRC violations | 0 |
 | OpenROAD antenna violations | 0 |
+| Magic DRC violations | 0 |
+| LVS errors | 0 |
+| Independent Tiny Tapeout precheck | Pass |
 
-This experiment runs through extracted STA. Full GDS rule checks and
-Tiny Tapeout precheck remain release gates for the combined build.
-All 43 top-level tests pass in functional simulation of the routed
-combined netlist, including both Ethernet clock rates and the 24-word pixel.
+LibreLane completed from the routed state with the three experimental
+parameters enabled. Precheck used the exact final GDS. All 43 top-level
+tests pass in functional simulation of the final routed netlist, including
+both Ethernet clock rates and the 24-word pixel. The corresponding source
+is recorded in commit `f887e6a`.
 
 Run the combined opt-in suite with
 `make -C test TIMED_PINS=1 TIMED_PAIR=1 SYMBOL_TX=1`.

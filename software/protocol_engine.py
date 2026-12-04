@@ -41,6 +41,9 @@ class Command(IntEnum):
     RX_POP = 0x4
     LOAD_BEGIN = 0x5
     LOAD_COMMIT = 0x6
+    STOP = 0x7
+    FIFO_CLEAR = 0x8
+    SYNC_BYPASS = 0x9
 
 
 class Response(IntEnum):
@@ -49,6 +52,25 @@ class Response(IntEnum):
     RX_DATA = 2
     PC = 3
     LOADER = 4
+    SYNC_BYPASS = 5
+
+
+EXTENDED_NOP_NAMES = {
+    0x2: "symbol_levels",
+    0x3: "symbol_stream",
+    0x4: "hold_pair_0",
+    0x5: "hold_pair_1",
+    0x6: "hold_pair_2",
+    0x7: "hold_pair_3",
+    0x8: "select_pins",
+    0x9: "timed_high0",
+    0xA: "timed_low0",
+    0xB: "timed_high1",
+    0xC: "timed_low1",
+    0xD: "pulse_0",
+    0xE: "pulse_1",
+    0xF: "shift_clock",
+}
 
 
 @dataclass(frozen=True)
@@ -76,11 +98,40 @@ def disassemble_instruction(word: int) -> DecodedInstruction:
     if not 0 <= word <= 0xFFFF:
         raise ValueError("PIO instruction must fit 16 bits")
     opcode = word >> 12
+    sub = (word >> 8) & 0xF
+    immediate = word & 0xFF
+    if opcode == OPCODES["nop"] and sub in EXTENDED_NOP_NAMES:
+        return DecodedInstruction(EXTENDED_NOP_NAMES[sub], immediate, 1)
     return DecodedInstruction(
         OPCODE_NAMES[opcode],
-        word & 0xFF,
-        ((word >> 8) & 0xF) + 1,
+        immediate,
+        sub + 1,
     )
+
+
+def disassemble_program(words: Iterable[int]) -> list[str]:
+    """Disassemble a program while skipping inline symbol_stream data words."""
+
+    program = validate_program(words)
+    lines: list[str] = []
+    index = 0
+    while index < len(program):
+        word = program[index]
+        decoded = disassemble_instruction(word)
+        if decoded.operation == "symbol_stream":
+            data_words = (decoded.immediate + 1) // 2
+            lines.append(f"{index:02d}: 0x{word:04X}  symbol_stream bytes={decoded.immediate}")
+            for offset in range(1, data_words + 1):
+                if index + offset >= len(program):
+                    break
+                data_word = program[index + offset]
+                lines.append(f"{index + offset:02d}: 0x{data_word:04X}  .data 0x{data_word:04X}")
+            index += 1 + data_words
+            continue
+        suffix = f" dur={decoded.duration}" if decoded.duration > 1 else ""
+        lines.append(f"{index:02d}: 0x{word:04X}  {decoded.operation} 0x{decoded.immediate:02X}{suffix}")
+        index += 1
+    return lines
 
 
 def validate_program(words: Iterable[int]) -> list[int]:
@@ -141,13 +192,30 @@ def tx_push_frame(value: int) -> int:
 
 def select_frame(response: Response | int) -> int:
     response_value = int(response)
-    if not 0 <= response_value <= int(Response.LOADER):
+    if not 0 <= response_value <= int(Response.SYNC_BYPASS):
         raise ValueError("unknown response selector")
     return encode_command(Command.SELECT, response_value)
 
 
 def rx_pop_frame() -> int:
     return encode_command(Command.RX_POP)
+
+
+def stop_frame() -> int:
+    return encode_command(Command.STOP)
+
+
+def fifo_clear_frame(*, tx: bool = True, rx: bool = True) -> int:
+    if not tx and not rx:
+        raise ValueError("at least one FIFO must be selected to clear")
+    mask = (1 if tx else 0) | (2 if rx else 0)
+    return encode_command(Command.FIFO_CLEAR, mask)
+
+
+def sync_bypass_frame(mask: int) -> int:
+    if not 0 <= mask <= 0xFF:
+        raise ValueError("sync bypass mask must fit eight bits")
+    return encode_command(Command.SYNC_BYPASS, mask)
 
 
 def frame_bits_lsb_first(frame: int) -> tuple[int, ...]:
@@ -192,3 +260,12 @@ class ProtocolEngineHost:
 
     def rx_pop(self) -> None:
         self._send_frame(rx_pop_frame())
+
+    def stop(self) -> None:
+        self._send_frame(stop_frame())
+
+    def fifo_clear(self, *, tx: bool = True, rx: bool = True) -> None:
+        self._send_frame(fifo_clear_frame(tx=tx, rx=rx))
+
+    def set_sync_bypass(self, mask: int) -> None:
+        self._send_frame(sync_bypass_frame(mask))

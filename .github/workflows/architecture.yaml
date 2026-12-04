@@ -20,8 +20,8 @@ jobs:
       - name: Install model test dependencies
         run: python -m pip install -r test/requirements.txt
 
-      - name: Install Icarus Verilog
-        run: sudo apt-get update && sudo apt-get install -y iverilog
+      - name: Install Icarus Verilog and Yosys
+        run: sudo apt-get update && sudo apt-get install -y iverilog yosys
 
       - name: Test executable architecture contract
         run: python -m pytest -q architecture/tests software/tests
@@ -36,8 +36,11 @@ jobs:
           python -m architecture.compare
           python -m architecture.compare --format json
 
-      - name: Differentially verify provisional PIO RTL
+      - name: Prove formal RTL safety invariants
+        run: python formal/verify_invariants.py
+
+      - name: Differentially verify PIO RTL and randomized fuzz suite
         run: make -C test/pio
 
-      - name: Verify the programmable waveform RTL experiments
-        run: make -C test TIMED_PINS=1 TIMED_PAIR=1 SYMBOL_TX=1
+      - name: Verify full top-level protocol suite
+        run: make -C test && python -m cocotb_tools.check_results test/results.xml

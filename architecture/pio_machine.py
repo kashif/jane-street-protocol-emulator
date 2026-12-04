@@ -73,6 +73,20 @@ class PioMachine:
         self.running = True
         self.halted = False
 
+    def stop(self) -> None:
+        self.running = False
+        self.halted = True
+        self.pin_oe = 0
+        self.hold_count = 0
+        self.sample_pending = False
+        self.wait_active = False
+
+    def clear_fifos(self, *, tx: bool = True, rx: bool = True) -> None:
+        if tx:
+            self.tx_fifo.clear()
+        if rx:
+            self.rx_fifo.clear()
+
     def tx_push(self, value: int) -> bool:
         if len(self.tx_fifo) == self.FIFO_DEPTH:
             return False

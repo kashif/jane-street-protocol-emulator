@@ -9,9 +9,9 @@ SRC_DIR := $(abspath $(dir $(lastword $(MAKEFILE_LIST)))/../src)
 ROOT_DIR := $(abspath $(dir $(lastword $(MAKEFILE_LIST)))/..)
 PROJECT_SOURCES = project.v host_spi.v pio_engine.v
 export PYTHONPATH := $(ROOT_DIR):$(PYTHONPATH)
-TIMED_PINS ?= 0
-TIMED_PAIR ?= 0
-SYMBOL_TX ?= 0
+TIMED_PINS ?= 1
+TIMED_PAIR ?= 1
+SYMBOL_TX ?= 1
 export TIMED_PINS TIMED_PAIR SYMBOL_TX
 ifeq ($(TIMED_PAIR),1)
 ifneq ($(TIMED_PINS),1)
@@ -29,17 +29,9 @@ ifneq ($(GATES),yes)
 # RTL simulation:
 SIM_BUILD				= sim_build/rtl
 VERILOG_SOURCES += $(addprefix $(SRC_DIR)/,$(PROJECT_SOURCES))
-ifeq ($(TIMED_PINS),1)
-SIM_BUILD = sim_build/rtl-timed-pins
-COMPILE_ARGS += -DTIMED_PINS_TEST
-ifeq ($(TIMED_PAIR),1)
-SIM_BUILD = sim_build/rtl-timed-pair
-COMPILE_ARGS += -DTIMED_PAIR_TEST
-endif
-ifeq ($(SYMBOL_TX),1)
-SIM_BUILD := $(SIM_BUILD)-symbol-tx
-COMPILE_ARGS += -DSYMBOL_TX_TEST
-endif
+COMPILE_ARGS += -DTIMED_PINS_VAL=$(TIMED_PINS) -DTIMED_PAIR_VAL=$(TIMED_PAIR) -DSYMBOL_TX_VAL=$(SYMBOL_TX)
+ifneq ($(TIMED_PINS)$(TIMED_PAIR)$(SYMBOL_TX),111)
+SIM_BUILD = sim_build/rtl-$(TIMED_PINS)-$(TIMED_PAIR)-$(SYMBOL_TX)
 endif
 
 else
