@@ -1,11 +1,14 @@
 """End-to-end RTL verification and differential fuzzer for the v2 4-tile elastic cluster."""
 
+import os
 import random
 from zlib import crc32
 
 import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import ClockCycles, FallingEdge, ReadOnly, RisingEdge
+
+GL_TEST = os.getenv("GL_TEST") == "1"
 
 from architecture.v2_isa import (
     FifoSubOp,
@@ -50,21 +53,22 @@ async def reset_all(dut):
     dut.ena.value = 1
     set_spi(dut)
     dut.uio_in.value = 0xFF
-    dut.t_prog_we.value = 0
-    dut.t_prog_addr.value = 0
-    dut.t_prog_data.value = 0
-    dut.t_start.value = 0
-    dut.t_stop.value = 0
-    dut.t_abort.value = 0
-    dut.t_program_words.value = 256
-    dut.t_pin_in.value = 0
-    dut.t_cycle_cnt.value = 0
-    dut.t_evt_flags.value = 0
-    dut.t_tx_we.value = 0
-    dut.t_tx_data.value = 0
-    dut.t_rx_pop.value = 0
-    dut.t_tx_clr.value = 0
-    dut.t_rx_clr.value = 0
+    if not GL_TEST:
+        dut.t_prog_we.value = 0
+        dut.t_prog_addr.value = 0
+        dut.t_prog_data.value = 0
+        dut.t_start.value = 0
+        dut.t_stop.value = 0
+        dut.t_abort.value = 0
+        dut.t_program_words.value = 256
+        dut.t_pin_in.value = 0
+        dut.t_cycle_cnt.value = 0
+        dut.t_evt_flags.value = 0
+        dut.t_tx_we.value = 0
+        dut.t_tx_data.value = 0
+        dut.t_rx_pop.value = 0
+        dut.t_tx_clr.value = 0
+        dut.t_rx_clr.value = 0
     dut.rst_n.value = 0
     await ClockCycles(dut.clk, 4)
     dut.rst_n.value = 1
@@ -174,7 +178,7 @@ def _random_v2_program(rng: random.Random) -> list[int]:
     return words[:256]
 
 
-@cocotb.test()
+@cocotb.test(skip=GL_TEST)
 async def test_v2_tile_differential_fuzzer(dut):
     """30 random v2 programs covering all 16 opcodes, 16 JMP_COND, timestamps, events, and FIFOs."""
     cocotb.start_soon(Clock(dut.clk, 20, unit="ns").start())

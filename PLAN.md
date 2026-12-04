@@ -39,9 +39,10 @@ for the model and RTL evidence.
   - Built 4 pin-owned concurrent tiles sharing a right-sized elastic `192`-word (`64 + 32 + 64 + 32`) bank pool, 64 B local TX/RX FIFOs (`8 B` TX + `8 B` RX per tile), 16-bit 1-clock edge timestamping, 4-bit inter-tile event bus, MSB-first RP2350-friendly SPI, and orthogonal 16-bit ISA.
   - Proved 9/9 formal safety invariants via Yosys SAT k-induction (including all 6 pairwise disjoint pin-ownership invariants and all 4 elastic bank-exclusion invariants).
   - Verified 4 simultaneous protocols (UART TX + live 2-FF-synced UART RX + full-duplex SPI + WS2812B), 248 B jumbo Ethernet frame via elastic bank borrowing, exact 1-clock edge timestamping, and both reserved held-out protocols (**ARM SWD** 55w + **CAN 2.0A** dynamic 5-bit stuffing 48w) with zero RTL changes.
-- [x] Close CMOS5L `8x4` LibreLane PnR and post-route STA on `src/v2/` (`v2-pnr-clean`):
-  - **54.13%** post-route standard-cell utilization (39,866 cells, 4,834 FFs), **+6.016 ns** worst-corner setup slack @ 50 MHz (~71.5 MHz worst-corner, +11.145 ns typical), **+0.107 ns** hold slack, **0** Verilator lint warnings, **0** detailed-router DRC, **0** antenna violations, **0** power-grid violations.
-- [ ] Complete final full GDS + Magic DRC + Netgen LVS + Tiny Tapeout precheck + routed-netlist cocotb simulation (with 15% resizer slew margin to clear the single slow-corner max-slew net) and promote `src/v2/` to `src/project.v`.
+- [x] Complete v2 CMOS5L `8x4` full GDS + Magic DRC + Netgen LVS + routed-netlist gate-level cocotb (`v2-gds-signoff`):
+  - **54.13%** post-route standard-cell utilization (39,866 cells, 4,834 FFs), **+6.016 ns** worst-corner setup slack @ 50 MHz (~71.5 MHz worst-corner, +11.145 ns typical), **+0.107 ns** hold slack, **0** Verilator lint warnings, **0** detailed-router DRC, **0** antenna violations, **0** power-grid violations, **0** Magic DRC / illegal overlaps, **0** Netgen LVS errors.
+  - **9/9** full-chip routed-netlist gate-level cocotb tests **PASS** on the 39,866-cell CMOS5L netlist (4 concurrent protocols, 248 B jumbo Ethernet, inter-tile timestamps, I2C stretch/NACK, held-out SWD `OK`/`WAIT`/`FAULT`, held-out CAN 2.0A dynamic bit-stuffing).
+- [ ] Promote `src/v2/` to `src/` (`tt_um_kashif_protocol_emulator`), add `DESIGN_REPAIR_MAX_SLEW_PCT` / `GRT_DESIGN_REPAIR_MAX_SLEW_PCT` to clear the 2 slow-corner max-slew pins to `0`, and run final production GDS + independent Tiny Tapeout precheck + GL test.
 - [ ] Prepare the public submission package, including the example programs,
   verification write-up, and AI-assisted workflow disclosure.
 - [ ] Publish the repository once we are satisfied with the design and submission package.

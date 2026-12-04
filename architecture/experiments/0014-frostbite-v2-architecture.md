@@ -2,7 +2,7 @@
 
 ## Status
 
-Post-route CMOS5L `8x4` timing, routing, DRC, and antenna closure **PASSED** (54.13% utilization, **+6.016 ns** worst-corner setup slack @ 50 MHz, 0 detailed-router DRC, 0 antenna violations, 0 Verilator lint warnings); running final full GDS + Magic DRC + LVS + Tiny Tapeout precheck with 15% slew margin to clear the single slow-corner max-slew net.
+Full CMOS5L `8x4` GDS signoff (**Magic DRC = 0**, **illegal overlaps = 0**, **Netgen LVS = 0**, **detailed-router DRC = 0**, **antenna = 0**, **54.13%** utilization, **+6.016 ns** worst-corner setup slack @ 50 MHz, **+0.107 ns** hold slack) and **9/9 routed-netlist gate-level cocotb tests PASSED** (`v2-gds-signoff`). Remaining signoff item before promoting `src/v2/` to `src/project.v`: set LibreLane 3's `DESIGN_REPAIR_MAX_SLEW_PCT` / `GRT_DESIGN_REPAIR_MAX_SLEW_PCT` to clear the 2 slow-corner max-slew pins on net `_20245_` to `0`, and run independent Tiny Tapeout precheck on the promoted top module (`tt_um_kashif_protocol_emulator`).
 
 ## Design question
 
@@ -50,11 +50,19 @@ Can a Frostbite-inspired **4-tile elastic-bank cluster (`v2`)**—packing 4 disj
   - **[Held-out, 0 RTL changes] ARM SWD 32-bit read ([v2_held_out.py](../../software/v2_held_out.py)):** `55` words (single 64-word bank); passes `OK`, autonomous `WAIT×2 -> OK` retry, and `FAULT` abort;
   - **[Held-out, 0 RTL changes] Bosch CAN 2.0A TX ([v2_held_out.py](../../software/v2_held_out.py)):** `48` words (single 64-word bank); zero-jitter dynamic 5-bit NRZ bit-stuffing across 5 adversarial FIFO bytes (`[0x00, 0x00, 0xFF, 0xFF, 0xA5]`).
 
+- **Routed CMOS5L gate-level cocotb verification ([test_v2.py](../../test/v2/test_v2.py), `GATES=yes`):** `9/9` full-chip protocol tests **PASS** (`post-route` measured, `163.26 s` on the `39,866`-cell `v2-gds-signoff` netlist; standalone single-tile `u_solo` fuzzer skipped in `GATES=yes` mode):
+  - `test_v2_four_protocols_concurrently_on_four_tiles` (4 simultaneous protocols: UART TX, 2-FF-synced UART RX, full-duplex SPI, WS2812B);
+  - `test_v2_elastic_bank_pooling_jumbo_ethernet_frame` (248-byte Ethernet frame spanning `B0+B1+B2` with concurrent `T3` on `B3`);
+  - `test_v2_inter_tile_events_and_edge_timestamps`;
+  - `test_v2_i2c_multibyte_stretch_and_nack_abort` (ACK and NACK abort);
+  - `test_v2_held_out_swd_read_with_wait_retry_and_fault` (`OK`, `WAIT×2 -> OK`, `FAULT`);
+  - `test_v2_held_out_can_dynamic_bit_stuffing`.
+
 ## Physical CMOS5L `8x4` measurements (`LibreLane 3.1.0.dev4`, `ihp-sg13cmos5l`)
 
 Using the unmodified `8x4` floorplan (`1724.16 × 710.64 µm`, core area `1,208,170 µm²`, `CLOCK_PERIOD=20 ns`, `PL_TARGET_DENSITY_PCT=60`, `RT_MAX_LAYER=Metal4`) plus `EXTRA_EXCLUDED_CELLS: ["sg13cmos5l_IOPad*"]` (workaround for ABC occasionally selecting a 3.3 V bond-pad cell as a high-fanout core buffer):
 
-| Physical Metric (`post-route` measured) | Hardened v1 (`f887e6a`) | Candidate v2 (`v2-pnr-clean`) |
+| Physical Metric (`post-route` measured) | Hardened v1 (`f887e6a`) | Candidate v2 (`v2-gds-signoff`) |
 |---|---:|---:|
 | Verilator lint errors / warnings | 0 / 1 | **0 / 0** |
 | Pre-PnR CMOS5L mapped cell area | 137,584 µm² | **559,601 µm²** (47.6% pre-PnR) |
@@ -66,8 +74,10 @@ Using the unmodified `8x4` floorplan (`1724.16 × 710.64 µm`, core area `1,208,
 | Detailed-router DRC violations | 0 | **0** |
 | OpenROAD antenna violations | 0 | **0** (51 diodes inserted) |
 | Power-grid violations | 0 | **0** |
+| Magic DRC / illegal overlaps | 0 / 0 | **0 / 0** |
+| Netgen LVS errors | 0 | **0** |
 | Max cap violations | 0 | **0** |
-| Max slew violations (`slow 1.08V 125°C`) | 0 | 2 (1 net `_20245_` at 3.12 vs 2.51 ns; fixing with 15% resizer slew margin in GDS run) |
+| Max slew violations (`slow 1.08V 125°C`) | 0 | 2 (1 net `_20245_` at 3.12 vs 2.51 ns; clear via LibreLane 3 `DESIGN_REPAIR_MAX_SLEW_PCT` / `GRT_DESIGN_REPAIR_MAX_SLEW_PCT` on promoted build) |
 
 ## Workload scorecard (`python -m architecture.v2_scorecard`)
 
@@ -83,9 +93,9 @@ Using the unmodified `8x4` floorplan (`1724.16 × 710.64 µm`, core area `1,208,
 
 ## Decision & next gate
 
-**Accepted on all architectural, formal, RTL, and post-route PnR gates:** `v2` uses **3.8× more of the `8x4` silicon cleanly (54.13% vs 14.12%)**, is **faster at worst-corner STA (+6.016 ns vs +5.906 ns @ 50 MHz)**, routes with **0 DRC / 0 antenna / 0 hold / 0 setup violations**, and passes all 4-tile concurrent + held-out SWD/CAN workloads.
+**Accepted on all architectural, formal, RTL, GDS, Magic DRC, Netgen LVS, and routed-netlist gate-level gates:** `v2` uses **3.8× more of the `8x4` silicon cleanly (54.13% vs 14.12%)**, is **faster at worst-corner STA (+6.016 ns vs +5.906 ns @ 50 MHz)**, passes **Magic DRC = 0 / Netgen LVS = 0**, and passes **9/9 routed-netlist gate-level tests** (4 concurrent protocols, 248 B jumbo Ethernet, timestamps, I2C stretch/NACK, held-out SWD, held-out CAN).
 
-Final sign-off gate: complete full GDS + Magic DRC + Netgen LVS + Tiny Tapeout precheck + routed-netlist cocotb simulation with `PL_RESIZER_MAX_SLEW_MARGIN=15` / `GRT_RESIZER_MAX_SLEW_MARGIN=15`, then promote `src/v2/` to `src/project.v`.
+Next gate: promote `src/v2/` to the production `src/` submission (`tt_um_kashif_protocol_emulator`), add LibreLane 3 `DESIGN_REPAIR_MAX_SLEW_PCT: 35` / `GRT_DESIGN_REPAIR_MAX_SLEW_PCT: 35` + `EXTRA_EXCLUDED_CELLS: ["sg13cmos5l_IOPad*"]` in `src/config.json` to clear the 2 slow-corner max-slew pins to `0`, and run final GDS + independent Tiny Tapeout precheck + GL test.
 
 ## Reproduction
 

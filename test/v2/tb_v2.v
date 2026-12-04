@@ -28,6 +28,7 @@ module tb_v2 ();
         .rst_n  (rst_n)
     );
 
+`ifndef GL_TEST
     // Direct standalone tile + 256-word memory for cycle-accurate differential fuzzing.
     reg        t_prog_we;
     reg  [7:0] t_prog_addr;
@@ -74,4 +75,5 @@ module tb_v2 ();
         .pin_out(t_pin_out), .pin_oe(t_pin_oe), .sample_data(t_sample_data),
         .pc(t_pc), .running(t_running), .halted(t_halted), .wait_timeout(t_timeout)
     );
+`endif
 endmodule
