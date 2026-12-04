@@ -44,3 +44,9 @@ jobs:
 
       - name: Verify full top-level protocol suite
         run: make -C test && python -m cocotb_tools.check_results test/results.xml
+
+      - name: Verify v2 dual-tile formal proofs, RTL suite, and scorecard
+        run: |
+          python -m architecture.v2_scorecard
+          python formal/verify_v2.py
+          make -C test/v2 && python -m cocotb_tools.check_results test/v2/results.xml

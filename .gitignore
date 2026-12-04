@@ -15,6 +15,9 @@ src/config_merged.json
 test/sim_build
 test/__pycache__/
 test/results.xml
+test/v2/sim_build
+test/v2/__pycache__/
+test/v2/results.xml
 sim_build/
 results.xml
 test/gate_level_netlist.v
