@@ -36,10 +36,12 @@ for the model and RTL evidence.
   - Unified `SymbolMachine` model + `disassemble_instruction` / `disassemble_program`.
   - Added Yosys SAT formal safety proofs (`formal/verify_invariants.py`), 40-trial randomized differential fuzzer (`test/pio/test_pio.py`), and `uart_rx` + FIFO `uart_tx_fifo` + `STOP`/`FIFO_CLEAR`/`SYNC_BYPASS` cocotb tests (`49/49` passing).
 - [x] Evaluate [Experiment 0014](architecture/experiments/0014-frostbite-v2-architecture.md) (Frostbite-inspired 4-tile elastic-bank v2 cluster):
-  - Built 4 pin-owned concurrent tiles sharing an elastic `4 × 64`-word (256-word) memory pool, 128 B local TX/RX FIFOs, 16-bit 1-clock edge timestamping, 4-bit inter-tile event bus, MSB-first RP2350-friendly SPI, and orthogonal 16-bit ISA.
+  - Built 4 pin-owned concurrent tiles sharing a right-sized elastic `192`-word (`64 + 32 + 64 + 32`) bank pool, 64 B local TX/RX FIFOs (`8 B` TX + `8 B` RX per tile), 16-bit 1-clock edge timestamping, 4-bit inter-tile event bus, MSB-first RP2350-friendly SPI, and orthogonal 16-bit ISA.
   - Proved 9/9 formal safety invariants via Yosys SAT k-induction (including all 6 pairwise disjoint pin-ownership invariants and all 4 elastic bank-exclusion invariants).
   - Verified 4 simultaneous protocols (UART TX + live 2-FF-synced UART RX + full-duplex SPI + WS2812B), 248 B jumbo Ethernet frame via elastic bank borrowing, exact 1-clock edge timestamping, and both reserved held-out protocols (**ARM SWD** 55w + **CAN 2.0A** dynamic 5-bit stuffing 48w) with zero RTL changes.
-- [ ] Run CMOS5L `8x4` LibreLane PnR + STA (50 MHz) + Tiny Tapeout precheck on `src/v2/` (evaluating `FIFO_BITS=4` vs `FIFO_BITS=3` or IHP SRAM macro) and promote `src/v2/` to `src/project.v`.
+- [x] Close CMOS5L `8x4` LibreLane PnR and post-route STA on `src/v2/` (`v2-pnr-clean`):
+  - **54.13%** post-route standard-cell utilization (39,866 cells, 4,834 FFs), **+6.016 ns** worst-corner setup slack @ 50 MHz (~71.5 MHz worst-corner, +11.145 ns typical), **+0.107 ns** hold slack, **0** Verilator lint warnings, **0** detailed-router DRC, **0** antenna violations, **0** power-grid violations.
+- [ ] Complete final full GDS + Magic DRC + Netgen LVS + Tiny Tapeout precheck + routed-netlist cocotb simulation (with 15% resizer slew margin to clear the single slow-corner max-slew net) and promote `src/v2/` to `src/project.v`.
 - [ ] Prepare the public submission package, including the example programs,
   verification write-up, and AI-assisted workflow disclosure.
 - [ ] Publish the repository once we are satisfied with the design and submission package.

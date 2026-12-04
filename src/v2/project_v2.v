@@ -6,7 +6,7 @@
 // a 16-bit cycle counter for 1-clock edge timestamping, and a 4-bit inter-tile
 // event/trigger bus, configured over MSB-first Mode-0 host SPI.
 module tt_um_kashif_protocol_emulator_v2 #(
-    parameter FIFO_BITS = 4  // 16-byte TX/RX FIFOs per tile (128 B total)
+    parameter FIFO_BITS = 3  // 8-byte TX/RX FIFOs per tile (64 B total)
 ) (
     input  wire [7:0] ui_in,
     output wire [7:0] uo_out,
@@ -90,22 +90,22 @@ module tt_um_kashif_protocol_emulator_v2 #(
     wire t2_running, t2_halted, t2_timeout, t2_tx_empty, t2_tx_full, t2_rx_empty, t2_rx_full;
     wire t3_running, t3_halted, t3_timeout, t3_tx_empty, t3_tx_full, t3_rx_empty, t3_rx_full;
 
-    // Elastic bank-borrowing ownership flags.
+    // Elastic bank-borrowing ownership flags (B0=64, B1=32, B2=64, B3=32 -> 192w pool).
     wire t0_uses_b1 = (load_active_0 || program_ready_0) && (expected_words_0 > 9'd64);
-    wire t0_uses_b2 = (load_active_0 || program_ready_0) && (expected_words_0 > 9'd128);
-    wire t0_uses_b3 = (load_active_0 || program_ready_0) && (expected_words_0 > 9'd192);
+    wire t0_uses_b2 = (load_active_0 || program_ready_0) && (expected_words_0 > 9'd96);
+    wire t0_uses_b3 = (load_active_0 || program_ready_0) && (expected_words_0 > 9'd160);
     wire t2_uses_b3 = (load_active_2 || program_ready_2) && (expected_words_2 > 9'd64);
 
     // Load-begin length & elastic bank availability checks.
     wire [8:0] req_len = frame_data[8:0];
-    wire t0_len_ok = (req_len >= 9'd1) && (req_len <= 9'd256) &&
+    wire t0_len_ok = (req_len >= 9'd1) && (req_len <= 9'd192) &&
                      !((req_len > 9'd64)  && (t1_running || load_active_1)) &&
-                     !((req_len > 9'd128) && (t2_running || load_active_2)) &&
-                     !((req_len > 9'd192) && (t3_running || load_active_3));
-    wire t1_len_ok = (req_len >= 9'd1) && (req_len <= 9'd64) && !t0_uses_b1;
-    wire t2_len_ok = (req_len >= 9'd1) && (req_len <= 9'd128) && !t0_uses_b2 &&
+                     !((req_len > 9'd96)  && (t2_running || load_active_2)) &&
+                     !((req_len > 9'd160) && (t3_running || load_active_3));
+    wire t1_len_ok = (req_len >= 9'd1) && (req_len <= 9'd32) && !t0_uses_b1;
+    wire t2_len_ok = (req_len >= 9'd1) && (req_len <= 9'd96) && !t0_uses_b2 &&
                      !((req_len > 9'd64) && (t0_uses_b3 || t3_running || load_active_3));
-    wire t3_len_ok = (req_len >= 9'd1) && (req_len <= 9'd64) && !t0_uses_b3 && !t2_uses_b3;
+    wire t3_len_ok = (req_len >= 9'd1) && (req_len <= 9'd32) && !t0_uses_b3 && !t2_uses_b3;
 
     wire [7:0]  prog_addr_in = frame_data[25:18];
     wire [15:0] prog_word_in = frame_data[17:2];
@@ -124,21 +124,33 @@ module tt_um_kashif_protocol_emulator_v2 #(
     wire t2_prog_we = frame_valid && (tile_sel == 2'd2) && (command == CMD_PROGRAM) && prog_valid_2;
     wire t3_prog_we = frame_valid && (tile_sel == 2'd3) && (command == CMD_PROGRAM) && prog_valid_3;
 
-    // Map tile-relative program address into the 4-bank elastic pool.
+    // Map tile-relative program address into the 192-word (64/32/64/32) elastic pool.
+    wire [7:0] t0_wr_off_b2 = prog_addr_in - 8'd96;
+    wire [7:0] t0_wr_off_b3 = prog_addr_in - 8'd160;
     wire       pool_wr_en = t0_prog_we || t1_prog_we || t2_prog_we || t3_prog_we;
-    wire [1:0] pool_wr_bank = (tile_sel == 2'd0) ? prog_addr_in[7:6] :
+    wire [1:0] pool_wr_bank = (tile_sel == 2'd0) ? (
+                                  (prog_addr_in < 8'd64)  ? 2'd0 :
+                                  (prog_addr_in < 8'd96)  ? 2'd1 :
+                                  (prog_addr_in < 8'd160) ? 2'd2 : 2'd3
+                              ) :
                               (tile_sel == 2'd1) ? 2'd1 :
-                              (tile_sel == 2'd2) ? (2'd2 + {1'b0, prog_addr_in[6]}) :
+                              (tile_sel == 2'd2) ? (prog_addr_in[6] ? 2'd3 : 2'd2) :
                                                    2'd3;
+    wire [5:0] pool_wr_addr = (tile_sel == 2'd0) ? (
+                                  (prog_addr_in < 8'd64)  ? prog_addr_in[5:0] :
+                                  (prog_addr_in < 8'd96)  ? {1'b0, prog_addr_in[4:0]} :
+                                  (prog_addr_in < 8'd160) ? t0_wr_off_b2[5:0] :
+                                                            {1'b0, t0_wr_off_b3[4:0]}
+                              ) : prog_addr_in[5:0];
 
     wire [7:0]  t0_faddr, t1_faddr, t2_faddr, t3_faddr;
     wire [15:0] t0_finsn, t1_finsn, t2_finsn, t3_finsn;
 
     bank_pool u_bank_pool (
         .clk(clk),
-        .wr_en(pool_wr_en), .wr_bank(pool_wr_bank), .wr_addr(prog_addr_in[5:0]), .wr_data(prog_word_in),
+        .wr_en(pool_wr_en), .wr_bank(pool_wr_bank), .wr_addr(pool_wr_addr), .wr_data(prog_word_in),
         .t0_uses_b1(t0_uses_b1), .t0_uses_b2(t0_uses_b2), .t0_uses_b3(t0_uses_b3), .t2_uses_b3(t2_uses_b3),
-        .t0_addr(t0_faddr), .t1_addr(t1_faddr[5:0]), .t2_addr(t2_faddr[6:0]), .t3_addr(t3_faddr[5:0]),
+        .t0_addr(t0_faddr), .t1_addr(t1_faddr[4:0]), .t2_addr(t2_faddr[6:0]), .t3_addr(t3_faddr[4:0]),
         .t0_insn(t0_finsn), .t1_insn(t1_finsn), .t2_insn(t2_finsn), .t3_insn(t3_finsn)
     );
 
@@ -263,8 +275,8 @@ module tt_um_kashif_protocol_emulator_v2 #(
                         words_loaded_0   <= 9'd0;
                         if (t0_len_ok) begin
                             if (req_len > 9'd64)  program_ready_1 <= 1'b0;
-                            if (req_len > 9'd128) program_ready_2 <= 1'b0;
-                            if (req_len > 9'd192) program_ready_3 <= 1'b0;
+                            if (req_len > 9'd96)  program_ready_2 <= 1'b0;
+                            if (req_len > 9'd160) program_ready_3 <= 1'b0;
                         end
                     end
                     CMD_PROGRAM: begin
@@ -440,7 +452,8 @@ module tt_um_kashif_protocol_emulator_v2 #(
                      (t2_out & owner_mask_2) | (t3_out & owner_mask_3);
 
     wire _unused = &{ena, ui_in[7:3], t0_pc[8], t1_pc[8], t2_pc[8], t3_pc[8],
-                     t1_faddr[7:6], t2_faddr[7], t3_faddr[7:6], 1'b0};
+                     t1_faddr[7:5], t2_faddr[7], t3_faddr[7:5],
+                     t0_wr_off_b2[7:6], t0_wr_off_b3[7:5], 1'b0};
 
 `ifdef FORMAL
     always @(*) begin
@@ -484,10 +497,10 @@ module tt_um_kashif_protocol_emulator_v2 #(
         assert (!(t3_running && t3_halted));
 
         // 7. Declared length bounds whenever loading or armed.
-        assert (!(load_active_0 || program_ready_0) || ((expected_words_0 >= 9'd1) && (expected_words_0 <= 9'd256)));
-        assert (!(load_active_1 || program_ready_1) || ((expected_words_1 >= 9'd1) && (expected_words_1 <= 9'd64)));
-        assert (!(load_active_2 || program_ready_2) || ((expected_words_2 >= 9'd1) && (expected_words_2 <= 9'd128)));
-        assert (!(load_active_3 || program_ready_3) || ((expected_words_3 >= 9'd1) && (expected_words_3 <= 9'd64)));
+        assert (!(load_active_0 || program_ready_0) || ((expected_words_0 >= 9'd1) && (expected_words_0 <= 9'd192)));
+        assert (!(load_active_1 || program_ready_1) || ((expected_words_1 >= 9'd1) && (expected_words_1 <= 9'd32)));
+        assert (!(load_active_2 || program_ready_2) || ((expected_words_2 >= 9'd1) && (expected_words_2 <= 9'd96)));
+        assert (!(load_active_3 || program_ready_3) || ((expected_words_3 >= 9'd1) && (expected_words_3 <= 9'd32)));
     end
 `endif
 endmodule

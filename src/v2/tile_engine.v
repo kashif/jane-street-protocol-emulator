@@ -8,7 +8,7 @@
 // 16-bit edge-timestamp capture, 4-bit inter-tile event bus, atomic two-pin
 // holds, and inline/TX-FIFO two-phase symbol streaming.
 module tile_engine #(
-    parameter FIFO_BITS = 4  // 16-byte TX and RX FIFOs by default
+    parameter FIFO_BITS = 3  // 8-byte TX and RX FIFOs by default
 ) (
     input  wire        clk,
     input  wire        rst_n,

@@ -5,9 +5,9 @@ from enum import IntEnum
 
 TILE_COUNT = 4
 BANK_WORDS = 64
-TOTAL_PROGRAM_WORDS = TILE_COUNT * BANK_WORDS  # 256 words across 4 elastic 64-word banks
-TILE_MAX_WORDS = (256, 64, 128, 64)  # Elastic pooling: T0->B0..B3, T1->B1, T2->B2..B3, T3->B3
-TILE_FIFO_DEPTH = 16
+TOTAL_PROGRAM_WORDS = 192  # 64 + 32 + 64 + 32 elastic bank pool right-sized for 8x4 CMOS5L
+TILE_MAX_WORDS = (192, 32, 96, 32)  # T0->B0..B3, T1->B1, T2->B2..B3, T3->B3
+TILE_FIFO_DEPTH = 8
 
 
 class Opcode(IntEnum):

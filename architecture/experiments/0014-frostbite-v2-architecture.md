@@ -2,45 +2,37 @@
 
 ## Status
 
-Verified in RTL, formal k-induction, and held-out protocol evaluation; ready for CMOS5L `8x4` physical hardening (LibreLane PnR + precheck).
+Post-route CMOS5L `8x4` timing, routing, DRC, and antenna closure **PASSED** (54.13% utilization, **+6.016 ns** worst-corner setup slack @ 50 MHz, 0 detailed-router DRC, 0 antenna violations, 0 Verilator lint warnings); running final full GDS + Magic DRC + LVS + Tiny Tapeout precheck with 15% slew margin to clear the single slow-corner max-slew net.
 
 ## Design question
 
-Hardened v1 (`TIMED_PINS=1 TIMED_PAIR=1 SYMBOL_TX=1`) uses only **14.12% standard-cell utilization** on the `8x4` CMOS5L allocation (`post-route`, [experiment 0013](0013-programmable-symbol-stream.md)), leaving ~86% of the die unused while hitting 64-word memory, single-engine concurrency, and missing conditional-branch limits.
+Hardened v1 (`TIMED_PINS=1 TIMED_PAIR=1 SYMBOL_TX=1`) used only **14.12% standard-cell utilization** on the `8x4` CMOS5L floorplan (`post-route`, [experiment 0013](0013-programmable-symbol-stream.md)), leaving ~86% of the silicon unused while hitting 64-word capacity, single-engine concurrency, and missing conditional-branch limits.
 
-Can a Frostbite-inspired **4-tile elastic-bank cluster (`v2`)**—using the available `8x4` area to pack 4 disjoint pin-owned tiles, a 4×64-word (256-word) elastic bank pool, 128 bytes of local TX/RX FIFOs, a 16-bit 1-clock edge timestamping timer, a 4-bit inter-tile event bus, and a clean orthogonal 16-bit ISA—achieve:
-1. Simultaneous execution of **four independent protocols** on one Tiny Tapeout chip;
-2. Elastic bank borrowing up to **256 words on Tile 0** (e.g., 248-byte jumbo 10BASE-T Ethernet frames) with zero multi-port storage overhead;
-3. Reusable FIFO-driven drivers for UART (115200 baud full-duplex), SPI full-duplex (Modes 0–3), I2C (multi-byte stretching + conditional NACK abort), and unlimited WS2812B LED strips; and
-4. Passing evaluation on two **reserved held-out reactive protocols** (**ARM SWD** with autonomous `WAIT` retry/FAULT, and **Bosch CAN 2.0A** zero-jitter dynamic 5-bit NRZ bit-stuffing) with **zero RTL changes after ISA freeze**?
+Can a Frostbite-inspired **4-tile elastic-bank cluster (`v2`)**—packing 4 disjoint pin-owned tiles, a right-sized 192-word (`64 + 32 + 64 + 32`) elastic bank pool, 64 bytes of local TX/RX FIFOs (`8 B` TX + `8 B` RX per tile), a 16-bit 1-clock edge timestamping timer, a 4-bit inter-tile event bus, and a clean orthogonal 16-bit ISA—close timing at **50 MHz** on `ihp-sg13cmos5l` `8x4` with clean Metal4 routing while proving post-fabrication generality on two reserved held-out protocols (**ARM SWD** and **Bosch CAN 2.0A**)?
 
 ## Architecture overview
 
 1. **Four pin-owned tiles (`T0`–`T3`) + hardware-enforced disjoint pin ownership:**
-   - Each tile has an 8-bit `owner_mask` (reset: `T0 = 0xFF`, `T1..T3 = 0x00`).
+   - Each tile owns a host-configured 8-bit `owner_mask` (reset: `T0 = 0xFF`, `T1..T3 = 0x00`).
    - `CMD_SET_OWNER` rejects any overlap across the other 3 tiles or modification while running.
    - Top-level outputs are strictly owner-masked (`uio_oe = |(t_oe[i] & owner_mask[i])`).
-2. **Elastic 4 × 64-word (256-word) bank pool ([bank_pool.v](../../src/v2/bank_pool.v)):**
-   - Uses only 64:1 muxes per bank (same 4,096 instruction FFs as 2 × 128w, half the mux depth!).
-   - Configurations supported dynamically at runtime:
-     - **4 × 64 words** (`T0, T1, T2, T3` all concurrent),
-     - **2 × 128 words** (`T0` borrows `B1`; `T2` borrows `B3`),
-     - **1 × 192 words + 1 × 64 words** (`T0` borrows `B1+B2`; `T3` runs on `B3`), or
-     - **1 × 256 words** (`T0` super-tile spanning `B0..B3`).
-   - Hardware loader enforces bank exclusion so no two active/armed tiles can ever touch the same bank.
+2. **Right-sized elastic 192-word (`64 + 32 + 64 + 32`) bank pool ([bank_pool.v](../../src/v2/bank_pool.v)):**
+   - Initial `256w + 16B FIFO` synthesis measured `698,676 µm²` (57.8% of the `1,208,173 µm²` `8x4` core area); right-sizing to `192w (64+32+64+32)` + `8 B` FIFOs dropped pre-PnR area to `559,601 µm²` (**47.6% pre-PnR / 54.13% post-route**), leaving clean Metal4 routing headroom for 0-DRC closure.
+   - Dynamic runtime configurations:
+     - **4 concurrent tiles**: `T0 (64w) + T1 (32w) + T2 (64w) + T3 (32w)`,
+     - **2 large tiles**: `T0 (96w) + T2 (96w)`,
+     - **Jumbo + helper**: `T0 (160w, B0+B1+B2) + T3 (32w, B3)`, or
+     - **1 super-tile**: `T0 (192w, B0..B3)`.
 3. **Orthogonal 16-bit ISA (`0x0`–`0xF`, zero `OP_NOP` overloading):**
    - `0x3 DELAY`: 12-bit hold (`1..4096` ticks in 1 word).
    - `0x4 JMP_COND`: 16 branch conditions (`ALWAYS`, `PIN_EQ/NE`, `TIMEOUT/NOT_TIMEOUT`, `TX_EMPTY/NOT_EMPTY`, `RX_FULL`, `RX_BIT0/7`, `SAMPLE_NZ/Z`, `EVT_NZ/Z`, `RX_PARITY_ODD`, `OUT_BIT_ONE`).
    - `0x7 FIFO_OP`: 16 sub-ops (`LOAD_TX`, `PUSH_RX`, `CLEAR_FLAGS`, `SET_DIV_LO/HI` 12-bit prescaler, `SET_SHIFT_CFG`, `SET_PIN_MASK`, `MOV_TX_TO_RX`, `CAPTURE_TS_LO/HI`, `SET_EVT`, `CLR_EVT`, `WAIT_EVT`, `MOV_SAMPLE_TO_RX`, `MOV_RX_TO_TX`, `XOR_RX_IMM`).
    - `0x8/0x9 SHIFT_OUT/SHIFT_IN`: separate `tx_shift`/`rx_shift`, configurable MSB/LSB, push-pull or open-drain, plus atomic side-set clock toggle.
    - `0xA/0xB SET_LOOP/LOOP_JNZ`: two nested 8-bit loop counters (`L0`, `L1`).
-   - `0xC/0xD/0xE HOLD_PAIR/SYM_CFG/SYM_STREAM`: first-class atomic two-pin holds and two-phase symbol streaming (both `INLINE` from `imem` and `TX_BYTE` directly from the TX FIFO).
-4. **Shared 16-bit cycle timer + 4-bit inter-tile event bus:**
+   - `0xC/0xD/0xE HOLD_PAIR/SYM_CFG/SYM_STREAM`: first-class atomic two-pin holds and two-phase symbol streaming (`INLINE` from `imem` and `TX_BYTE` directly from the TX FIFO).
+4. **Shared 16-bit cycle timer + 4-bit inter-tile event bus + MSB-first host SPI:**
    - Every `WAIT_MASK` match automatically latches `cycle_cnt[15:0]` into per-tile `edge_ts[15:0]` (20 ns resolution at 50 MHz).
-   - `SET_EVT` / `CLR_EVT` / `WAIT_EVT` let tiles synchronize and trigger one another with single-cycle determinism.
-5. **RP2350-friendly MSB-first Mode-0 host SPI + 2-FF `uio_in` synchronizers:**
-   - [host_spi_msb.v](../../src/v2/host_spi_msb.v) matches native RP2350 PL022 hardware SPI (no bit-reversal needed).
-   - All 8 `uio_in` pins are 2-FF synchronized by default after reset, with per-pin `CMD_SYNC_BYPASS`.
+   - [host_spi_msb.v](../../src/v2/host_spi_msb.v) uses standard MSB-first Mode-0 SPI (native RP2350 PL022 hardware SPI) and 2-FF `uio_in` input synchronizers (default active after reset, per-pin bypass via `CMD_SYNC_BYPASS`).
 
 ## Verification evidence
 
@@ -48,23 +40,34 @@ Can a Frostbite-inspired **4-tile elastic-bank cluster (`v2`)**—using the avai
 - **Formal safety proofs ([verify_v2.py](../../formal/verify_v2.py)):** `9/9` safety invariant families **PROVEN** via Yosys SAT (`RTL measured`, arbitrary 0/1 ASIC power-up reset base case + unbounded 1-step temporal k-induction):
   - All 6 pairwise disjoint pin-ownership invariants across Tiles 0–3;
   - All 4 elastic bank-exclusion invariants (`T0` vs `T1/T2/T3`, `T2` vs `T3`);
-  - Inactive/halted/loading `pin_oe == 0`, unarmed tile cannot run, `running`/`halted` mutual exclusion, length bounds (`256/64/128/64`), and FIFO bounds (`0..16`) across all 4 tiles.
-- **RTL cocotb verification ([test_v2.py](../../test/v2/test_v2.py)):** `10/10` passing (`RTL measured`, 5.14 s):
+  - Inactive/halted/loading `pin_oe == 0`, unarmed tile cannot run, `running`/`halted` mutual exclusion, length bounds (`192/32/96/32`), and FIFO bounds (`0..8`) across all 4 tiles.
+- **RTL cocotb verification ([test_v2.py](../../test/v2/test_v2.py)):** `10/10` passing (`RTL measured`, 5.13 s):
   - `30`-trial randomized differential fuzzer across all 16 opcodes, 16 `JMP_COND`, timestamps, events, and FIFOs matching `TileMachine` cycle-for-cycle;
   - **4 concurrent protocols on 4 tiles simultaneously** (Tile 0 UART TX + Tile 1 2-FF-synced UART RX + Tile 2 full-duplex SPI Mode 0 + Tile 3 FIFO WS2812B LED strip);
   - **Elastic bank pooling**: 136-word 248-byte jumbo 10BASE-T Ethernet frame (`B0+B1+B2`, IEEE 802.3 CRC-32 residue `0xDEBB20E3`) while hardware rejects `T1`/`T2` loads and runs `T3` concurrently on `B3`;
   - **Inter-tile trigger + 1-clock edge timestamping**: exact 12-clock and 27-clock pulse deltas captured with 0-cycle jitter;
   - **Multi-byte I2C** with clock stretching and conditional NACK abort;
-  - **[Held-out, 0 RTL changes] ARM SWD 32-bit read ([v2_held_out.py](../../software/v2_held_out.py)):** `55` words (single 64-word bank); passes `OK`, autonomous `WAIT×2 -> OK` retry, and `FAULT` abort against an independent SWD target BFM;
-  - **[Held-out, 0 RTL changes] Bosch CAN 2.0A TX ([v2_held_out.py](../../software/v2_held_out.py)):** `48` words (single 64-word bank); zero-jitter dynamic 5-bit NRZ bit-stuffing across 5 adversarial FIFO bytes (`[0x00, 0x00, 0xFF, 0xFF, 0xA5]`) decoded by an independent CAN receiver.
+  - **[Held-out, 0 RTL changes] ARM SWD 32-bit read ([v2_held_out.py](../../software/v2_held_out.py)):** `55` words (single 64-word bank); passes `OK`, autonomous `WAIT×2 -> OK` retry, and `FAULT` abort;
+  - **[Held-out, 0 RTL changes] Bosch CAN 2.0A TX ([v2_held_out.py](../../software/v2_held_out.py)):** `48` words (single 64-word bank); zero-jitter dynamic 5-bit NRZ bit-stuffing across 5 adversarial FIFO bytes (`[0x00, 0x00, 0xFF, 0xFF, 0xA5]`).
 
-## Synthesis & area comparison (`Yosys 0.66`, `synth -flatten`)
+## Physical CMOS5L `8x4` measurements (`LibreLane 3.1.0.dev4`, `ihp-sg13cmos5l`)
 
-| Configuration | Generic cells (`RTL measured`) | Flip-flops (`RTL measured`) | Memory FFs | Projected `8x4` CMOS5L util. |
-|---|---:|---:|---:|---:|
-| Hardened v1 (1 tile, 64w, 4B FIFOs) | 5,454 | 1,397 | 1,088 | **14.12%** (`post-route` measured) |
-| v2 4-tile elastic cluster (`FIFO_BITS=3`, 64B FIFOs) | 24,867 | 5,858 | 4,608 | ~60–64% (`projected`) |
-| v2 4-tile elastic cluster (`FIFO_BITS=4`, 128B FIFOs) | 26,726 | 6,394 | 5,120 | ~65–69% (`projected`) |
+Using the unmodified `8x4` floorplan (`1724.16 × 710.64 µm`, core area `1,208,170 µm²`, `CLOCK_PERIOD=20 ns`, `PL_TARGET_DENSITY_PCT=60`, `RT_MAX_LAYER=Metal4`) plus `EXTRA_EXCLUDED_CELLS: ["sg13cmos5l_IOPad*"]` (workaround for ABC occasionally selecting a 3.3 V bond-pad cell as a high-fanout core buffer):
+
+| Physical Metric (`post-route` measured) | Hardened v1 (`f887e6a`) | Candidate v2 (`v2-pnr-clean`) |
+|---|---:|---:|
+| Verilator lint errors / warnings | 0 / 1 | **0 / 0** |
+| Pre-PnR CMOS5L mapped cell area | 137,584 µm² | **559,601 µm²** (47.6% pre-PnR) |
+| Post-route standard-cell area / count | ~138k µm² / ~6.8k | **654,017 µm² / 39,866 cells** (`4,834` FFs) |
+| Post-route standard-cell utilization | 14.12% | **54.13%** |
+| Worst setup slack @ 50 MHz (`slow 1.08V 125°C`) | +5.906 ns | **+6.016 ns** (~71.5 MHz worst-corner!) |
+| Typical setup slack @ 50 MHz (`typ 1.20V 25°C`) | — | **+11.145 ns** (~112.9 MHz typical) |
+| Worst hold slack (`fast 1.32V -40°C`) | +0.109 ns | **+0.107 ns** (0 hold violations) |
+| Detailed-router DRC violations | 0 | **0** |
+| OpenROAD antenna violations | 0 | **0** (51 diodes inserted) |
+| Power-grid violations | 0 | **0** |
+| Max cap violations | 0 | **0** |
+| Max slew violations (`slow 1.08V 125°C`) | 0 | 2 (1 net `_20245_` at 3.12 vs 2.51 ns; fixing with 15% resizer slew margin in GDS run) |
 
 ## Workload scorecard (`python -m architecture.v2_scorecard`)
 
@@ -80,7 +83,9 @@ Can a Frostbite-inspired **4-tile elastic-bank cluster (`v2`)**—using the avai
 
 ## Decision & next gate
 
-All architecture, formal, fuzzing, concurrency, and held-out generalization gates are **PASSED**. Next step is running CMOS5L `8x4` LibreLane place-and-route and Tiny Tapeout precheck on `src/v2/` (tuning `FIFO_BITS=4` vs `FIFO_BITS=3` or `PL_TARGET_DENSITY_PCT` based on real Metal4 routing congestion and 50 MHz STA slack), then promoting `src/v2/` to `src/project.v` once physical closure passes.
+**Accepted on all architectural, formal, RTL, and post-route PnR gates:** `v2` uses **3.8× more of the `8x4` silicon cleanly (54.13% vs 14.12%)**, is **faster at worst-corner STA (+6.016 ns vs +5.906 ns @ 50 MHz)**, routes with **0 DRC / 0 antenna / 0 hold / 0 setup violations**, and passes all 4-tile concurrent + held-out SWD/CAN workloads.
+
+Final sign-off gate: complete full GDS + Magic DRC + Netgen LVS + Tiny Tapeout precheck + routed-netlist cocotb simulation with `PL_RESIZER_MAX_SLEW_MARGIN=15` / `GRT_RESIZER_MAX_SLEW_MARGIN=15`, then promote `src/v2/` to `src/project.v`.
 
 ## Reproduction
 

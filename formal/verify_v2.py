@@ -15,8 +15,8 @@ PROPERTIES = (
     "Active program load stops that tile, disarms program_ready, and releases pins",
     "No tile can ever execute without a committed valid load",
     "running and halted are strictly mutually exclusive across all 4 tiles",
-    "Declared program length stays within per-tile elastic bounds (256/64/128/64)",
-    "TX and RX FIFO counts remain strictly within 0..16 across all 4 tiles",
+    "Declared program length stays within per-tile elastic bounds (192/32/96/32)",
+    "TX and RX FIFO counts remain strictly within 0..8 across all 4 tiles",
 )
 
 
