@@ -219,7 +219,7 @@ def ps2_rx_v2(clk_pin: int = 0, data_pin: int = 1) -> list[int]:
       Start(0) + 8 data bits LSB-first + Odd Parity + Stop(1).
     Pushes the decoded scancode byte to RX FIFO ONLY when start, odd parity,
     and stop bits are all valid; otherwise leaves RX FIFO empty and halts.
-    Uses ~26 words (fits inside a single 32-word tile bank!).
+    Uses 32 words (fits inside a single 32-word tile bank!).
     """
     clk_mask = 1 << clk_pin
     data_mask = 1 << data_pin

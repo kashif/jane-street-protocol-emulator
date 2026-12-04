@@ -2,7 +2,10 @@
 
 ## Status
 
-Full CMOS5L `8x4` GDS signoff (**Magic DRC = 0**, **illegal overlaps = 0**, **Netgen LVS = 0**, **detailed-router DRC = 0**, **antenna = 0**, **54.13%** utilization, **+6.016 ns** worst-corner setup slack @ 50 MHz, **+0.107 ns** hold slack) and **9/9 routed-netlist gate-level cocotb tests PASSED** (`v2-gds-signoff`). Remaining signoff item before promoting `src/v2/` to `src/project.v`: set LibreLane 3's `DESIGN_REPAIR_MAX_SLEW_PCT` / `GRT_DESIGN_REPAIR_MAX_SLEW_PCT` to clear the 2 slow-corner max-slew pins on net `_20245_` to `0`, and run independent Tiny Tapeout precheck on the promoted top module (`tt_um_kashif_protocol_emulator`).
+**PROMOTED TO PRODUCTION (`src/project.v`, `tt_um_kashif_protocol_emulator`) — ZERO-VIOLATION SIGNOFF COMPLETE:**
+- LibreLane `3.1.0.dev4` CMOS5L `8x4` (`runs/wokwi`) passed **80/80 stages**: **54.12%** post-route utilization (`653,868 µm²`, `39,837` stdcells), **+6.174 ns** worst-corner setup slack @ 50 MHz (~72.3 MHz worst-corner, **+11.179 ns** / ~113.4 MHz typ), **+0.107 ns** hold slack, **0** Verilator lint warnings, **0** max-slew, **0** max-cap, **0** router DRC, **0** antenna, **0** Magic DRC / illegal overlaps, and **0** Netgen LVS errors.
+- **15/15 full-chip routed CMOS5L gate-level cocotb tests PASS** (`make -C test GATES=yes`, `207.56 s`), including all 3 held-out protocols (**ARM SWD**, **Bosch CAN 2.0A**, and **PS/2 RX**), 4-tile concurrency, 248 B jumbo Ethernet elastic bank pooling, inter-tile timestamps, I2C stretch/NACK, and loader/ownership/async host SPI safety.
+- **9/9 Tiny Tapeout prechecks PASS** on `runs/wokwi/final/gds/tt_um_kashif_protocol_emulator.gds` (`klayout_checks`, `pin_check`, `boundary_check`, `layer_check`, `cell_name_check`, `analog_pin_check`, `verilog_syntax_check`, `zeroarea.rb.drc`, and `pin_label_purposes_overlapping_drawing.rb.drc`).
 
 ## Design question
 
@@ -16,7 +19,7 @@ Can a Frostbite-inspired **4-tile elastic-bank cluster (`v2`)**—packing 4 disj
    - Each tile owns a host-configured 8-bit `owner_mask` (reset: `T0 = 0xFF`, `T1..T3 = 0x00`).
    - `CMD_SET_OWNER` rejects any overlap across the other 3 tiles or modification while running.
    - Top-level outputs are strictly owner-masked (`uio_oe = |(t_oe[i] & owner_mask[i])`).
-2. **Right-sized elastic 192-word (`64 + 32 + 64 + 32`) bank pool ([bank_pool.v](../../src/v2/bank_pool.v)):**
+2. **Right-sized elastic 192-word (`64 + 32 + 64 + 32`) bank pool ([bank_pool.v](../../src/bank_pool.v)):**
    - Initial `256w + 16B FIFO` synthesis measured `698,676 µm²` (57.8% of the `1,208,173 µm²` `8x4` core area); right-sizing to `192w (64+32+64+32)` + `8 B` FIFOs dropped pre-PnR area to `559,601 µm²` (**47.6% pre-PnR / 54.13% post-route**), leaving clean Metal4 routing headroom for 0-DRC closure.
    - Dynamic runtime configurations:
      - **4 concurrent tiles**: `T0 (64w) + T1 (32w) + T2 (64w) + T3 (32w)`,
@@ -32,52 +35,48 @@ Can a Frostbite-inspired **4-tile elastic-bank cluster (`v2`)**—packing 4 disj
    - `0xC/0xD/0xE HOLD_PAIR/SYM_CFG/SYM_STREAM`: first-class atomic two-pin holds and two-phase symbol streaming (`INLINE` from `imem` and `TX_BYTE` directly from the TX FIFO).
 4. **Shared 16-bit cycle timer + 4-bit inter-tile event bus + MSB-first host SPI:**
    - Every `WAIT_MASK` match automatically latches `cycle_cnt[15:0]` into per-tile `edge_ts[15:0]` (20 ns resolution at 50 MHz).
-   - [host_spi_msb.v](../../src/v2/host_spi_msb.v) uses standard MSB-first Mode-0 SPI (native RP2350 PL022 hardware SPI) and 2-FF `uio_in` input synchronizers (default active after reset, per-pin bypass via `CMD_SYNC_BYPASS`).
+   - [host_spi_msb.v](../../src/host_spi_msb.v) uses standard MSB-first Mode-0 SPI (native RP2350 PL022 hardware SPI) and 2-FF `uio_in` input synchronizers (default active after reset, per-pin bypass via `CMD_SYNC_BYPASS`).
 
 ## Verification evidence
 
-- **Python model & contract suite ([test_v2_model.py](../tests/test_v2_model.py)):** `66/66` passing (`modeled`).
+- **Python model, assembler & RP2350 loader suite ([test_v2_model.py](../tests/test_v2_model.py), [test_rp2350_loader.py](../../software/tests/test_rp2350_loader.py)):** `69/69` passing (`modeled`).
 - **Formal safety proofs ([verify_v2.py](../../formal/verify_v2.py)):** `9/9` safety invariant families **PROVEN** via Yosys SAT (`RTL measured`, arbitrary 0/1 ASIC power-up reset base case + unbounded 1-step temporal k-induction):
   - All 6 pairwise disjoint pin-ownership invariants across Tiles 0–3;
   - All 4 elastic bank-exclusion invariants (`T0` vs `T1/T2/T3`, `T2` vs `T3`);
   - Inactive/halted/loading `pin_oe == 0`, unarmed tile cannot run, `running`/`halted` mutual exclusion, length bounds (`192/32/96/32`), and FIFO bounds (`0..8`) across all 4 tiles.
-- **RTL cocotb verification ([test_v2.py](../../test/v2/test_v2.py)):** `10/10` passing (`RTL measured`, 5.13 s):
+- **RTL cocotb verification ([test.py](../../test/test.py)):** `16/16` passing (`RTL measured`, `6.45 s`):
   - `30`-trial randomized differential fuzzer across all 16 opcodes, 16 `JMP_COND`, timestamps, events, and FIFOs matching `TileMachine` cycle-for-cycle;
   - **4 concurrent protocols on 4 tiles simultaneously** (Tile 0 UART TX + Tile 1 2-FF-synced UART RX + Tile 2 full-duplex SPI Mode 0 + Tile 3 FIFO WS2812B LED strip);
   - **Elastic bank pooling**: 136-word 248-byte jumbo 10BASE-T Ethernet frame (`B0+B1+B2`, IEEE 802.3 CRC-32 residue `0xDEBB20E3`) while hardware rejects `T1`/`T2` loads and runs `T3` concurrently on `B3`;
   - **Inter-tile trigger + 1-clock edge timestamping**: exact 12-clock and 27-clock pulse deltas captured with 0-cycle jitter;
   - **Multi-byte I2C** with clock stretching and conditional NACK abort;
+  - **Loader, ownership & host SPI safety**: transactional `LOAD_BEGIN`/`PROGRAM`/`LOAD_COMMIT`, stray `LOAD_COMMIT` abort while running, `CMD_STOP`, `CMD_FIFO_CLEAR`, `CMD_SYNC_BYPASS`, disjoint `CMD_SET_OWNER` overlap rejection, async SCLK `clk/6..clk/10` + odd phases, and 31/33-bit malformed frame rejection;
   - **[Held-out, 0 RTL changes] ARM SWD 32-bit read ([v2_held_out.py](../../software/v2_held_out.py)):** `55` words (single 64-word bank); passes `OK`, autonomous `WAIT×2 -> OK` retry, and `FAULT` abort;
-  - **[Held-out, 0 RTL changes] Bosch CAN 2.0A TX ([v2_held_out.py](../../software/v2_held_out.py)):** `48` words (single 64-word bank); zero-jitter dynamic 5-bit NRZ bit-stuffing across 5 adversarial FIFO bytes (`[0x00, 0x00, 0xFF, 0xFF, 0xA5]`).
+  - **[Held-out, 0 RTL changes] Bosch CAN 2.0A TX ([v2_held_out.py](../../software/v2_held_out.py)):** `48` words (single 64-word bank); zero-jitter dynamic 5-bit NRZ bit-stuffing across 5 adversarial FIFO bytes (`[0x00, 0x00, 0xFF, 0xFF, 0xA5]`);
+  - **[Held-out, 0 RTL changes] PS/2 keyboard RX ([v2_held_out.py](../../software/v2_held_out.py)):** `32` words (single 32-word bank); passes valid scancodes (`0x1C`, `0xF0`) and rejects bad odd-parity and bad stop-bit frames on-chip.
 
-- **Routed CMOS5L gate-level cocotb verification ([test_v2.py](../../test/v2/test_v2.py), `GATES=yes`):** `9/9` full-chip protocol tests **PASS** (`post-route` measured, `163.26 s` on the `39,866`-cell `v2-gds-signoff` netlist; standalone single-tile `u_solo` fuzzer skipped in `GATES=yes` mode):
-  - `test_v2_four_protocols_concurrently_on_four_tiles` (4 simultaneous protocols: UART TX, 2-FF-synced UART RX, full-duplex SPI, WS2812B);
-  - `test_v2_elastic_bank_pooling_jumbo_ethernet_frame` (248-byte Ethernet frame spanning `B0+B1+B2` with concurrent `T3` on `B3`);
-  - `test_v2_inter_tile_events_and_edge_timestamps`;
-  - `test_v2_i2c_multibyte_stretch_and_nack_abort` (ACK and NACK abort);
-  - `test_v2_held_out_swd_read_with_wait_retry_and_fault` (`OK`, `WAIT×2 -> OK`, `FAULT`);
-  - `test_v2_held_out_can_dynamic_bit_stuffing`.
+- **Routed CMOS5L gate-level cocotb verification ([test.py](../../test/test.py), `GATES=yes`):** `15/15` full-chip protocol & safety tests **PASS** (`post-route` measured, `207.56 s` on the `39,837`-cell `runs/wokwi` netlist; standalone single-tile `u_solo` fuzzer skipped in `GATES=yes` mode).
 
 ## Physical CMOS5L `8x4` measurements (`LibreLane 3.1.0.dev4`, `ihp-sg13cmos5l`)
 
-Using the unmodified `8x4` floorplan (`1724.16 × 710.64 µm`, core area `1,208,170 µm²`, `CLOCK_PERIOD=20 ns`, `PL_TARGET_DENSITY_PCT=60`, `RT_MAX_LAYER=Metal4`) plus `EXTRA_EXCLUDED_CELLS: ["sg13cmos5l_IOPad*"]` (workaround for ABC occasionally selecting a 3.3 V bond-pad cell as a high-fanout core buffer):
+Using the unmodified `8x4` floorplan (`1724.16 × 710.64 µm`, core area `1,208,170 µm²`, `CLOCK_PERIOD=20 ns`, `PL_TARGET_DENSITY_PCT=60`, `RT_MAX_LAYER=Metal4`) plus `DESIGN_REPAIR_MAX_SLEW_PCT: 35`, `GRT_DESIGN_REPAIR_MAX_SLEW_PCT: 35`, and `EXTRA_EXCLUDED_CELLS: ["sg13cmos5l_IOPad*"]` in [src/config.json](../../src/config.json):
 
-| Physical Metric (`post-route` measured) | Hardened v1 (`f887e6a`) | Candidate v2 (`v2-gds-signoff`) |
+| Physical Metric (`post-route` measured) | Hardened v1 (`f887e6a`) | Production v2 (`runs/wokwi`) |
 |---|---:|---:|
 | Verilator lint errors / warnings | 0 / 1 | **0 / 0** |
 | Pre-PnR CMOS5L mapped cell area | 137,584 µm² | **559,601 µm²** (47.6% pre-PnR) |
-| Post-route standard-cell area / count | ~138k µm² / ~6.8k | **654,017 µm² / 39,866 cells** (`4,834` FFs) |
-| Post-route standard-cell utilization | 14.12% | **54.13%** |
-| Worst setup slack @ 50 MHz (`slow 1.08V 125°C`) | +5.906 ns | **+6.016 ns** (~71.5 MHz worst-corner!) |
-| Typical setup slack @ 50 MHz (`typ 1.20V 25°C`) | — | **+11.145 ns** (~112.9 MHz typical) |
+| Post-route standard-cell area / count | ~138k µm² / ~6.8k | **653,868 µm² / 39,837 cells** (`4,834` FFs) |
+| Post-route standard-cell utilization | 14.12% | **54.12%** |
+| Worst setup slack @ 50 MHz (`slow 1.08V 125°C`) | +5.906 ns | **+6.174 ns** (~72.3 MHz worst-corner!) |
+| Typical setup slack @ 50 MHz (`typ 1.20V 25°C`) | — | **+11.179 ns** (~113.4 MHz typical) |
 | Worst hold slack (`fast 1.32V -40°C`) | +0.109 ns | **+0.107 ns** (0 hold violations) |
 | Detailed-router DRC violations | 0 | **0** |
-| OpenROAD antenna violations | 0 | **0** (51 diodes inserted) |
+| OpenROAD antenna violations | 0 | **0** |
 | Power-grid violations | 0 | **0** |
 | Magic DRC / illegal overlaps | 0 / 0 | **0 / 0** |
 | Netgen LVS errors | 0 | **0** |
 | Max cap violations | 0 | **0** |
-| Max slew violations (`slow 1.08V 125°C`) | 0 | 2 (1 net `_20245_` at 3.12 vs 2.51 ns; clear via LibreLane 3 `DESIGN_REPAIR_MAX_SLEW_PCT` / `GRT_DESIGN_REPAIR_MAX_SLEW_PCT` on promoted build) |
+| Max slew violations (`slow 1.08V 125°C`) | 0 | **0** |
 
 ## Workload scorecard (`python -m architecture.v2_scorecard`)
 
@@ -88,18 +87,17 @@ Using the unmodified `8x4` floorplan (`1724.16 × 710.64 µm`, core area `1,208,
 | I2C write (clock stretch + NACK abort) | 52 words (1 literal byte, no NACK) | **29 words** (multi-byte FIFO + NACK STOP) | `RTL measured` |
 | WS2812B LED strip (50 MHz) | 24 words (1 static pixel) | **18 words** (unlimited FIFO strip) | `RTL measured` |
 | 10BASE-T Ethernet (50 MHz) | 51 words (64B min only) | **48 words** min / **136 words** 248B jumbo | `RTL measured` |
-| [Held-out] ARM SWD 32-bit read + WAIT retry | Unsupported | **55 words** (0 RTL changes) | `RTL measured` |
-| [Held-out] CAN 2.0A dynamic 5-bit stuffing | Unsupported | **48 words** (0 RTL changes) | `RTL measured` |
+| [Held-out] PS/2 keyboard RX | 20 words (host parity) | **32 words** (on-chip parity/stop, 0 RTL changes) | `RTL measured` / `post-route` |
+| [Held-out] ARM SWD 32-bit read + WAIT retry | Unsupported | **55 words** (0 RTL changes) | `RTL measured` / `post-route` |
+| [Held-out] CAN 2.0A dynamic 5-bit stuffing | Unsupported | **48 words** (0 RTL changes) | `RTL measured` / `post-route` |
 
 ## Decision & next gate
 
-**Accepted on all architectural, formal, RTL, GDS, Magic DRC, Netgen LVS, and routed-netlist gate-level gates:** `v2` uses **3.8× more of the `8x4` silicon cleanly (54.13% vs 14.12%)**, is **faster at worst-corner STA (+6.016 ns vs +5.906 ns @ 50 MHz)**, passes **Magic DRC = 0 / Netgen LVS = 0**, and passes **9/9 routed-netlist gate-level tests** (4 concurrent protocols, 248 B jumbo Ethernet, timestamps, I2C stretch/NACK, held-out SWD, held-out CAN).
-
-Next gate: promote `src/v2/` to the production `src/` submission (`tt_um_kashif_protocol_emulator`), add LibreLane 3 `DESIGN_REPAIR_MAX_SLEW_PCT: 35` / `GRT_DESIGN_REPAIR_MAX_SLEW_PCT: 35` + `EXTRA_EXCLUDED_CELLS: ["sg13cmos5l_IOPad*"]` in `src/config.json` to clear the 2 slow-corner max-slew pins to `0`, and run final GDS + independent Tiny Tapeout precheck + GL test.
+**Promoted and signed off as the production Jane Street competition release candidate (`tt_um_kashif_protocol_emulator`):** `v2` uses **3.8× more of the `8x4` silicon cleanly (54.12% vs 14.12%)**, achieves **+6.174 ns worst-corner setup slack @ 50 MHz (~72.3 MHz)**, closes with **0 lint / 0 setup / 0 hold / 0 max-slew / 0 max-cap / 0 router DRC / 0 antenna / 0 Magic DRC / 0 Netgen LVS**, passes **9/9 Tiny Tapeout prechecks**, and passes **15/15 routed-netlist gate-level tests**.
 
 ## Reproduction
 
 ```sh
 PATH="$PWD/.venv/bin:$PATH" make v2-scorecard
-PATH="$PWD/.venv/bin:$PATH" make v2-test
+PATH="$PWD/.venv/bin:$PATH" make test
 ```

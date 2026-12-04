@@ -13,7 +13,8 @@ from software.v2_examples import (
     uart_tx_driver,
     ws2812b_fifo_driver,
 )
-from software.v2_held_out import can_nrz_stuffed_tx, swd_read
+from software.ps2 import receive_frame as v1_ps2
+from software.v2_held_out import can_nrz_stuffed_tx, ps2_rx_v2, swd_read
 
 
 @dataclass(frozen=True)
@@ -61,7 +62,14 @@ def build_scorecard() -> list[ScorecardRow]:
             f"{len(v1_eth(payload46, 50))} words (64B min only)",
             f"{len(ethernet_10bt_frame_v2(payload46, 50))} words (up to 248B jumbo via elastic banks)",
             "Fixed 64-word store (13 words free)",
-            "4x64w elastic pool (up to 256 words on Tile 0)",
+            "192w elastic pool (64+32+64+32, up to 192w on Tile 0)",
+        ),
+        ScorecardRow(
+            "[Held-out] PS/2 keyboard RX (odd parity + framing)",
+            f"{len(v1_ps2())} words (parity checked on host only)",
+            f"{len(ps2_rx_v2())} words (fits 32w bank, on-chip parity & stop reject)",
+            "No on-chip parity/framing branch",
+            "On-chip start/odd-parity/stop validation",
         ),
         ScorecardRow(
             "[Held-out] ARM SWD 32-bit read + WAIT retry",

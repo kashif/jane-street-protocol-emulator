@@ -39,13 +39,14 @@ for the model and RTL evidence.
   - Built 4 pin-owned concurrent tiles sharing a right-sized elastic `192`-word (`64 + 32 + 64 + 32`) bank pool, 64 B local TX/RX FIFOs (`8 B` TX + `8 B` RX per tile), 16-bit 1-clock edge timestamping, 4-bit inter-tile event bus, MSB-first RP2350-friendly SPI, and orthogonal 16-bit ISA.
   - Proved 9/9 formal safety invariants via Yosys SAT k-induction (including all 6 pairwise disjoint pin-ownership invariants and all 4 elastic bank-exclusion invariants).
   - Verified 4 simultaneous protocols (UART TX + live 2-FF-synced UART RX + full-duplex SPI + WS2812B), 248 B jumbo Ethernet frame via elastic bank borrowing, exact 1-clock edge timestamping, and both reserved held-out protocols (**ARM SWD** 55w + **CAN 2.0A** dynamic 5-bit stuffing 48w) with zero RTL changes.
-- [x] Complete v2 CMOS5L `8x4` full GDS + Magic DRC + Netgen LVS + routed-netlist gate-level cocotb (`v2-gds-signoff`):
-  - **54.13%** post-route standard-cell utilization (39,866 cells, 4,834 FFs), **+6.016 ns** worst-corner setup slack @ 50 MHz (~71.5 MHz worst-corner, +11.145 ns typical), **+0.107 ns** hold slack, **0** Verilator lint warnings, **0** detailed-router DRC, **0** antenna violations, **0** power-grid violations, **0** Magic DRC / illegal overlaps, **0** Netgen LVS errors.
-  - **9/9** full-chip routed-netlist gate-level cocotb tests **PASS** on the 39,866-cell CMOS5L netlist (4 concurrent protocols, 248 B jumbo Ethernet, inter-tile timestamps, I2C stretch/NACK, held-out SWD `OK`/`WAIT`/`FAULT`, held-out CAN 2.0A dynamic bit-stuffing).
-- [ ] Promote `src/v2/` to `src/` (`tt_um_kashif_protocol_emulator`), add `DESIGN_REPAIR_MAX_SLEW_PCT` / `GRT_DESIGN_REPAIR_MAX_SLEW_PCT` to clear the 2 slow-corner max-slew pins to `0`, and run final production GDS + independent Tiny Tapeout precheck + GL test.
-- [ ] Prepare the public submission package, including the example programs,
-  verification write-up, and AI-assisted workflow disclosure.
-- [ ] Publish the repository once we are satisfied with the design and submission package.
+- [x] Promote `src/v2/` to production `src/` (`tt_um_kashif_protocol_emulator`), clear max-slew to `0`, and complete full production CMOS5L `8x4` signoff (`runs/wokwi`):
+  - **54.12%** post-route standard-cell utilization (`653,868 µm²`, `39,837` cells, `4,834` FFs), **+6.174 ns** worst-corner setup slack @ 50 MHz (~72.3 MHz worst-corner, **+11.179 ns** / ~113.4 MHz typical), **+0.107 ns** hold slack, **0** Verilator lint warnings, **0** max-slew, **0** max-cap, **0** detailed-router DRC, **0** antenna, **0** power-grid, **0** Magic DRC / illegal overlaps, and **0** Netgen LVS errors (**80/80 LibreLane stages PASS**).
+  - **16/16** RTL cocotb tests (`6.45 s`) and **15/15** routed CMOS5L gate-level cocotb tests (`207.56 s`) **PASS** on the final 39,837-cell netlist (4 concurrent protocols, 248 B jumbo Ethernet, inter-tile timestamps, I2C stretch/NACK, loader/ownership/async SPI safety, and 3 held-out protocols: **ARM SWD**, **Bosch CAN 2.0A**, and **PS/2 RX**).
+  - **9/9** Tiny Tapeout prechecks **PASS** (`klayout_checks`, `pin_check`, `boundary_check`, `layer_check`, `cell_name_check`, `analog_pin_check`, `verilog_syntax_check`, `zeroarea.rb.drc`, and `pin_label_purposes_overlapping_drawing.rb.drc`).
+- [x] Prepare the public submission package:
+  - RP2350 demo-board MSB-first Mode-0 SPI loader (`software/rp2350_loader.py` + unit tests).
+  - Updated Tiny Tapeout datasheet (`docs/info.md`, passes `tt_tool.py --check-docs --pdk ihp-sg13cmos5l`), `README.md`, `software/README.md`, verification methodology, and AI-assisted workflow disclosure.
+- [ ] Push `main` to GitHub to trigger Tiny Tapeout CI (`gds`, full `ihp-sg13cmos5l.drc` KLayout precheck, `gl_test`, and `test`) and submit the final competition entry.
 
 ## Submission finish line
 
