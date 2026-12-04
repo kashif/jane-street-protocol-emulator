@@ -27,7 +27,7 @@ PROPERTIES = (
 
 def main() -> int:
     yosys_script = f"""
-read_verilog -sv -formal {ROOT}/src/host_spi.v {ROOT}/src/pio_engine.v {ROOT}/src/project.v
+read_verilog -sv -formal {ROOT}/src/v1/host_spi.v {ROOT}/src/v1/pio_engine.v {ROOT}/src/v1/project.v
 hierarchy -check -top tt_um_kashif_protocol_emulator
 proc
 flatten

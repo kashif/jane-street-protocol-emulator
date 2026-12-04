@@ -210,3 +210,65 @@ def can_nrz_stuffed_tx(
     b.delay(7 * bit_ticks)
     b.halt()
     return b.build()
+
+
+def ps2_rx_v2(clk_pin: int = 0, data_pin: int = 1) -> list[int]:
+    """Held-out PS/2 keyboard/mouse device-to-host receiver on frozen v2 RTL.
+
+    Receives an 11-bit PS/2 frame on falling edges of clk_pin:
+      Start(0) + 8 data bits LSB-first + Odd Parity + Stop(1).
+    Pushes the decoded scancode byte to RX FIFO ONLY when start, odd parity,
+    and stop bits are all valid; otherwise leaves RX FIFO empty and halts.
+    Uses ~26 words (fits inside a single 32-word tile bank!).
+    """
+    clk_mask = 1 << clk_pin
+    data_mask = 1 << data_pin
+    b = ProgramBuilder()
+    b.set_oe(0)
+    b.set_shift_cfg(msb_first=False, open_drain=False)
+
+    # Start bit on first falling clock edge: must be 0.
+    b.set_expect(clk_mask)
+    b.wait_mask(clk_mask)
+    b.set_expect(0)
+    b.wait_mask(clk_mask)
+    b.sample(data_mask)
+    b.jmp("done", JmpCond.SAMPLE_NZ)
+
+    # 8 data bits LSB-first on subsequent falling clock edges.
+    b.set_loop(8, reg=0)
+    b.label("bit_loop")
+    b.set_expect(clk_mask)
+    b.wait_mask(clk_mask)
+    b.set_expect(0)
+    b.wait_mask(clk_mask)
+    b.shift_in(data_pin)
+    b.loop_jnz("bit_loop", reg=0)
+
+    # Odd parity bit on 10th falling edge:
+    # If rx_shift already has odd parity, parity bit must be 0; else must be 1.
+    b.set_expect(clk_mask)
+    b.wait_mask(clk_mask)
+    b.set_expect(0)
+    b.wait_mask(clk_mask)
+    b.sample(data_mask)
+    b.jmp("need_par0", JmpCond.RX_PARITY_ODD)
+    b.jmp("done", JmpCond.SAMPLE_Z)
+    b.jmp("check_stop")
+
+    b.label("need_par0")
+    b.jmp("done", JmpCond.SAMPLE_NZ)
+
+    # Stop bit on 11th falling edge: must be 1.
+    b.label("check_stop")
+    b.set_expect(clk_mask)
+    b.wait_mask(clk_mask)
+    b.set_expect(0)
+    b.wait_mask(clk_mask)
+    b.sample(data_mask)
+    b.jmp("done", JmpCond.SAMPLE_Z)
+    b.push_rx()
+
+    b.label("done")
+    b.halt()
+    return b.build()

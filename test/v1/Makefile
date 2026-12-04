@@ -1,0 +1,69 @@
+# Makefile
+# See https://docs.cocotb.org/en/stable/quickstart.html for more info
+
+# defaults
+SIM ?= icarus
+FST ?= -fst # Use more efficient FST format
+TOPLEVEL_LANG ?= verilog
+SRC_DIR := $(abspath $(dir $(lastword $(MAKEFILE_LIST)))/../../src/v1)
+ROOT_DIR := $(abspath $(dir $(lastword $(MAKEFILE_LIST)))/../..)
+PROJECT_SOURCES = project.v host_spi.v pio_engine.v
+export PYTHONPATH := $(ROOT_DIR):$(PYTHONPATH)
+TIMED_PINS ?= 1
+TIMED_PAIR ?= 1
+SYMBOL_TX ?= 1
+export TIMED_PINS TIMED_PAIR SYMBOL_TX
+ifeq ($(TIMED_PAIR),1)
+ifneq ($(TIMED_PINS),1)
+$(error TIMED_PAIR=1 requires TIMED_PINS=1)
+endif
+endif
+ifeq ($(SYMBOL_TX),1)
+ifneq ($(TIMED_PINS),1)
+$(error SYMBOL_TX=1 requires TIMED_PINS=1)
+endif
+endif
+
+ifneq ($(GATES),yes)
+
+# RTL simulation:
+SIM_BUILD				= sim_build/rtl
+VERILOG_SOURCES += $(addprefix $(SRC_DIR)/,$(PROJECT_SOURCES))
+COMPILE_ARGS += -DTIMED_PINS_VAL=$(TIMED_PINS) -DTIMED_PAIR_VAL=$(TIMED_PAIR) -DSYMBOL_TX_VAL=$(SYMBOL_TX)
+ifneq ($(TIMED_PINS)$(TIMED_PAIR)$(SYMBOL_TX),111)
+SIM_BUILD = sim_build/rtl-$(TIMED_PINS)-$(TIMED_PAIR)-$(SYMBOL_TX)
+endif
+
+else
+
+# Gate level simulation:
+SIM_BUILD				= sim_build/gl
+COMPILE_ARGS    += -DGL_TEST
+COMPILE_ARGS    += -DFUNCTIONAL
+COMPILE_ARGS    += -DSIM
+# Cell models for the PDK in $(PDK) (ihp-sg13cmos5l or ihp-sg13g2), e.g. sg13cmos5l_stdcell.v
+PDK ?= ihp-sg13cmos5l
+PDK_CELL_PREFIX = $(patsubst ihp-%,%,$(PDK))
+PDK_LIBS_REF = $(PDK_ROOT)/$(PDK)/libs.ref
+VERILOG_SOURCES += $(PDK_LIBS_REF)/$(PDK_CELL_PREFIX)_io/verilog/$(PDK_CELL_PREFIX)_io.v
+# Newer PDK versions ship the UDP (user-defined primitive) models in a separate file
+VERILOG_SOURCES += $(wildcard $(PDK_LIBS_REF)/$(PDK_CELL_PREFIX)_stdcell/verilog/$(PDK_CELL_PREFIX)_udp.v)
+VERILOG_SOURCES += $(PDK_LIBS_REF)/$(PDK_CELL_PREFIX)_stdcell/verilog/$(PDK_CELL_PREFIX)_stdcell.v
+
+# this gets copied in by the GDS action workflow
+VERILOG_SOURCES += $(PWD)/gate_level_netlist.v
+
+endif
+
+# Allow sharing configuration between design and testbench via `include`:
+COMPILE_ARGS 		+= -I$(SRC_DIR)
+
+# Include the testbench sources:
+VERILOG_SOURCES += $(PWD)/tb.v
+TOPLEVEL = tb
+
+# List test modules to run, separated by commas and without the .py suffix:
+COCOTB_TEST_MODULES = test
+
+# include cocotb's make rules to take care of the simulator setup
+include $(shell cocotb-config --makefiles)/Makefile.sim

@@ -22,8 +22,8 @@ PROPERTIES = (
 
 def main() -> int:
     yosys_script = f"""
-read_verilog -sv -formal {ROOT}/src/v2/host_spi_msb.v {ROOT}/src/v2/bank_pool.v {ROOT}/src/v2/tile_engine.v {ROOT}/src/v2/project_v2.v
-hierarchy -check -top tt_um_kashif_protocol_emulator_v2
+read_verilog -sv -formal {ROOT}/src/host_spi_msb.v {ROOT}/src/bank_pool.v {ROOT}/src/tile_engine.v {ROOT}/src/project.v
+hierarchy -check -top tt_um_kashif_protocol_emulator
 proc
 flatten
 memory -nomap
@@ -32,9 +32,9 @@ opt -fast
 async2sync
 opt -fast
 # Base case: arbitrary 0/1 ASIC power-up state, rst_n=0 at cycle 1, free inputs after.
-sat -seq 4 -set-at 1 rst_n 0 -prove-skip 1 -prove-asserts -verify tt_um_kashif_protocol_emulator_v2
+sat -seq 4 -set-at 1 rst_n 0 -prove-skip 1 -prove-asserts -verify tt_um_kashif_protocol_emulator
 # Unbounded 1-step temporal induction across ALL reachable states forever.
-sat -tempinduct-inductonly -maxsteps 1 -prove-asserts -verify tt_um_kashif_protocol_emulator_v2
+sat -tempinduct-inductonly -maxsteps 1 -prove-asserts -verify tt_um_kashif_protocol_emulator
 """
     proc = subprocess.run(
         ["yosys", "-q", "-p", yosys_script],

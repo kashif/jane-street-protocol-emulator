@@ -1,4 +1,4 @@
-.PHONY: architecture-test architecture-evaluate architecture-compare formal-test pio-rtl-test rtl-test test v2-scorecard v2-formal-test v2-rtl-test v2-test
+.PHONY: architecture-test architecture-evaluate architecture-compare formal-test rtl-test v2-scorecard v1-formal-test v1-rtl-test v1-pio-test v1-test test
 
 PYTHON ?= python3
 
@@ -11,24 +11,24 @@ architecture-evaluate:
 architecture-compare:
 	$(PYTHON) -m architecture.compare
 
+v2-scorecard:
+	$(PYTHON) -m architecture.v2_scorecard
+
 formal-test:
-	$(PYTHON) formal/verify_invariants.py
+	$(PYTHON) formal/verify_v2.py
 
 rtl-test:
 	$(MAKE) -C test
 
-pio-rtl-test:
+v1-formal-test:
+	$(PYTHON) formal/verify_invariants.py
+
+v1-rtl-test:
+	$(MAKE) -C test/v1
+
+v1-pio-test:
 	$(MAKE) -C test/pio
 
-v2-scorecard:
-	$(PYTHON) -m architecture.v2_scorecard
+v1-test: v1-formal-test v1-rtl-test v1-pio-test
 
-v2-formal-test:
-	$(PYTHON) formal/verify_v2.py
-
-v2-rtl-test:
-	$(MAKE) -C test/v2
-
-v2-test: architecture-test v2-formal-test v2-rtl-test
-
-test: architecture-test formal-test rtl-test pio-rtl-test v2-formal-test v2-rtl-test
+test: architecture-test formal-test rtl-test
