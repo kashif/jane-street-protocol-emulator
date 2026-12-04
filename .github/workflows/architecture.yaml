@@ -36,17 +36,16 @@ jobs:
           python -m architecture.compare
           python -m architecture.compare --format json
 
-      - name: Prove formal RTL safety invariants
-        run: python formal/verify_invariants.py
+      - name: Prove formal RTL safety invariants (v2 production + v1 baseline)
+        run: |
+          python formal/verify_v2.py
+          python formal/verify_invariants.py
 
-      - name: Differentially verify PIO RTL and randomized fuzz suite
-        run: make -C test/pio
+      - name: Print v2 Pareto scorecard
+        run: python -m architecture.v2_scorecard
 
-      - name: Verify full top-level protocol suite
+      - name: Verify production 4-tile protocol suite and differential fuzzer
         run: make -C test && python -m cocotb_tools.check_results test/results.xml
 
-      - name: Verify v2 dual-tile formal proofs, RTL suite, and scorecard
-        run: |
-          python -m architecture.v2_scorecard
-          python formal/verify_v2.py
-          make -C test/v2 && python -m cocotb_tools.check_results test/v2/results.xml
+      - name: Verify archived v1 PIO baseline differential fuzzer
+        run: make -C test/pio && python -m cocotb_tools.check_results test/pio/results.xml
