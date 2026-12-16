@@ -926,3 +926,66 @@ async def test_v2_held_out_ps2_rx_parity_and_framing(dut, case):
         assert await read_resp(dut, 0, Response.RX_DATA) == scancode
     else:
         assert rx_empty, f"Invalid PS/2 frame ({case}) must not push corrupted byte"
+
+
+@cocotb.test()
+async def test_public_loader(dut):
+    import subprocess
+    import sys
+    from pathlib import Path
+    from select import select
+
+    cocotb.start_soon(Clock(dut.clk, 20, unit="ns").start())
+    await reset_all(dut)
+    for tile in range(4):
+        await spi_frame_msb(dut, load_begin_frame(tile, 1))
+        await spi_frame_msb(dut, program_frame(tile, 1, 0xF000))
+        await spi_frame_msb(dut, set_owner_frame(tile, 0))
+        await spi_frame_msb(dut, program_frame(tile, 0, 0xF000))
+        await spi_frame_msb(dut, load_commit_frame(tile))
+        assert await read_resp(dut, tile, Response.LOADER) == 0x80
+    await reset_all(dut)
+
+    root = Path(__file__).resolve().parents[1]
+    interpreter = os.getenv("MICROPYTHON") or sys.executable
+    with subprocess.Popen(
+        [interpreter, "test/host_client.py"], cwd=root,
+        env=dict(os.environ, PYTHONUNBUFFERED="1", MICROPYPATH=str(root)),
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+    ) as client:
+        try:
+            while True:
+                assert select([client.stdout], [], [], 5)[0], "loader stalled"
+                line = client.stdout.readline()
+                if not line:
+                    break
+                await spi_frame_msb(dut, int(line))
+                await ClockCycles(dut.clk, 32)
+                print(int(dut.uo_out.value), file=client.stdin, flush=True)
+            assert client.wait(timeout=5) == 0
+        finally:
+            if client.poll() is None:
+                client.kill()
+
+
+@cocotb.test()
+async def test_preloaded_pixels(dut):
+    from software.v2_examples import ws2812b_frame
+
+    cocotb.start_soon(Clock(dut.clk, 20, unit="ns").start())
+    await reset_all(dut)
+    pixels = bytes.fromhex("8101fe 7fc033 552a80")
+    await load_tile(dut, 0, ws2812b_frame(pixels))
+    await spi_frame_msb(dut, start_frame(1))
+    for _ in range(32):
+        await FallingEdge(dut.clk)
+        if int(dut.uio_out.value) & 1:
+            break
+    for byte in pixels:
+        for bit in reversed(range(8)):
+            high = 32 if byte & (1 << bit) else 15
+            for cycle in range(63):
+                assert int(dut.uio_oe.value) & 1
+                assert int(dut.uio_out.value) & 1 == (cycle < high)
+                await FallingEdge(dut.clk)
+    assert int(dut.uio_out.value) & 1 == 0

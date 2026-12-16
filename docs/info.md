@@ -80,16 +80,18 @@ All instructions are 16 bits wide (`[15:12]` opcode, `[11:8]` 4-bit aux/duration
 | `6` | `OWNER_MASK` | Selected tile's 8-bit pin ownership mask |
 | `7` | `EVT_FLAGS` | `{4'b0, evt_flags[3:0]}` inter-tile event bus state |
 
+A successful SET_OWNER preserves any loader error. Begin a fresh valid load to clear the error.
+
 ## How to test
 
 1. **Software, formal SAT, and RTL cocotb verification:**
    ```sh
    PATH="$PWD/.venv/bin:$PATH" make test
    ```
-   This runs `69` Python architecture/assembler/loader tests, proves `9` Yosys SAT safety invariant families (arbitrary power-up reset base case + unbounded 1-step k-induction across all 4 tiles, disjoint pin ownership, and elastic bank exclusion), and executes `16` cocotb RTL tests covering:
+   This runs `71` Python architecture/assembler/loader tests, proves `9` Yosys SAT safety invariant families (arbitrary power-up reset base case + unbounded 1-step k-induction across all 4 tiles, disjoint pin ownership, and elastic bank exclusion), and executes `18` cocotb RTL tests covering:
    - 30-trial randomized differential fuzzing across all 16 opcodes and 16 branch conditions;
    - **4 simultaneous protocols** across Tiles 0–3 (UART TX, 2-FF-synced UART RX, full-duplex SPI Mode 0, FIFO WS2812B);
-   - **Elastic bank pooling** (248-byte jumbo 10BASE-T Ethernet frame spanning `B0+B1+B2` while Tile 3 runs concurrently on `B3`);
+   - **Elastic bank pooling** (248-byte 10BASE-T Ethernet frame spanning `B0+B1+B2` while Tile 3 runs concurrently on `B3`);
    - Inter-tile hardware triggers and 1-clock (`20 ns`) edge timestamping;
    - Multi-byte open-drain I2C with clock stretching and conditional NACK abort;
    - Transactional loader, `CMD_STOP`, `CMD_FIFO_CLEAR`, `CMD_SYNC_BYPASS`, disjoint `CMD_SET_OWNER`, and asynchronous host SPI SCLK rate/phase + malformed-frame checks;

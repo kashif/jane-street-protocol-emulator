@@ -60,7 +60,7 @@ def test_load_program_raises_on_commit_error():
 
 def test_host_control_and_rx_drain():
     # STATUS=0x00 (not empty), RX_DATA=0xAB, STATUS=0x00, RX_DATA=0xCD, STATUS=0x02 (empty)
-    tr = FakeTransport([0x00, 0xAB, 0x00, 0xCD, 0x02])
+    tr = FakeTransport([0, 0x0C, 0, 0, 0x00, 0xAB, 0x00, 0xCD, 0x02])
     host = ProtocolEmulatorHost(tr)
 
     host.set_owner(1, 0x0C)
@@ -72,13 +72,36 @@ def test_host_control_and_rx_drain():
     drained = host.rx_drain(1)
 
     assert drained == [0xAB, 0xCD]
-    assert tr.frames[:7] == [
+    assert tr.frames[:11] == [
+        frame_bytes_msb_first(select_frame(1, Response.STATUS)),
         frame_bytes_msb_first(set_owner_frame(1, 0x0C)),
+        frame_bytes_msb_first(select_frame(1, Response.OWNER_MASK)),
         frame_bytes_msb_first(sync_bypass_frame(0x01)),
         frame_bytes_msb_first(fifo_clear_frame(1, tx=True, rx=True)),
+        frame_bytes_msb_first(select_frame(1, Response.STATUS)),
         frame_bytes_msb_first(tx_push_frame(1, 0x12)),
+        frame_bytes_msb_first(select_frame(1, Response.STATUS)),
         frame_bytes_msb_first(tx_push_frame(1, 0x34)),
         frame_bytes_msb_first(start_frame(0b0011)),
         frame_bytes_msb_first(stop_frame(0b0010)),
     ]
     assert frame_bytes_msb_first(rx_pop_frame(1)) in tr.frames
+
+
+def test_running_fifo_backpressure_and_timeout():
+    from software.rp2350_loader import FifoFull
+
+    tr = FakeTransport([0x90, 0x80, 0x90])
+    host = ProtocolEmulatorHost(tr)
+    with pytest.raises(FifoFull) as error:
+        host.tx_push(0, b"ab", max_polls=2)
+    assert error.value.accepted == 1
+    assert tr.frames.count(frame_bytes_msb_first(tx_push_frame(0, 97))) == 1
+    assert frame_bytes_msb_first(tx_push_frame(0, 98)) not in tr.frames
+
+
+def test_bad_word_preserves_current_program():
+    tr = FakeTransport()
+    with pytest.raises(ValueError):
+        ProtocolEmulatorHost(tr).load_program(0, [0, 65536])
+    assert not tr.frames

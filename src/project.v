@@ -296,7 +296,6 @@ module tt_um_kashif_protocol_emulator #(
                     CMD_SET_OWNER: begin
                         if (!t0_running && ((frame_data[7:0] & (owner_mask_1 | owner_mask_2 | owner_mask_3)) == 8'd0)) begin
                             owner_mask_0 <= frame_data[7:0];
-                            load_error_0 <= 1'b0;
                         end else begin
                             load_error_0 <= 1'b1;
                         end
@@ -329,7 +328,6 @@ module tt_um_kashif_protocol_emulator #(
                     CMD_SET_OWNER: begin
                         if (!t1_running && ((frame_data[7:0] & (owner_mask_0 | owner_mask_2 | owner_mask_3)) == 8'd0)) begin
                             owner_mask_1 <= frame_data[7:0];
-                            load_error_1 <= 1'b0;
                         end else begin
                             load_error_1 <= 1'b1;
                         end
@@ -364,7 +362,6 @@ module tt_um_kashif_protocol_emulator #(
                     CMD_SET_OWNER: begin
                         if (!t2_running && ((frame_data[7:0] & (owner_mask_0 | owner_mask_1 | owner_mask_3)) == 8'd0)) begin
                             owner_mask_2 <= frame_data[7:0];
-                            load_error_2 <= 1'b0;
                         end else begin
                             load_error_2 <= 1'b1;
                         end
@@ -397,7 +394,6 @@ module tt_um_kashif_protocol_emulator #(
                     CMD_SET_OWNER: begin
                         if (!t3_running && ((frame_data[7:0] & (owner_mask_0 | owner_mask_1 | owner_mask_2)) == 8'd0)) begin
                             owner_mask_3 <= frame_data[7:0];
-                            load_error_3 <= 1'b0;
                         end else begin
                             load_error_3 <= 1'b1;
                         end

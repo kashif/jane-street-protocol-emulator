@@ -80,3 +80,9 @@ for the model and RTL evidence.
   enabled passed Magic DRC, LVS and independent Tiny Tapeout precheck.
 - Keep USB receive, enumeration, electrical compliance, Ethernet link bring-up
   and receive as optional future work.
+
+## Host integration follow-up
+
+- [x] Verify bounded FIFO retries, rejected ownership, sticky load errors and preloaded WS2812B playback. Unix MicroPython passed the simulated SPI loopback. Full suite passed 71 Python tests, 9 formal checks and 18 RTL tests.
+- [ ] Regenerate and verify the routed netlist and GDS after the loader RTL change.
+- [ ] Check SPI wiring and timing on the RP2350 demo board.

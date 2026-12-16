@@ -11,11 +11,7 @@ Pin mapping on Tiny Tapeout demo board:
   uio[7:0]     : programmable bidirectional protocol pins (hardware disjoint ownership across 4 tiles)
 """
 
-from __future__ import annotations
-
-from typing import Protocol, Sequence
-
-from architecture.v2_isa import (
+from architecture.host_frames import (
     Response,
     fifo_clear_frame,
     frame_bytes_msb_first,
@@ -32,31 +28,18 @@ from architecture.v2_isa import (
 )
 
 
-class HostTransport(Protocol):
-    """Minimal transport interface for 32-bit MSB-first Mode-0 SPI + 8-bit parallel readback."""
+class FifoFull(RuntimeError):
+    """Retry data[accepted:] after the consumer has made progress."""
 
-    def send_frame(self, payload: bytes) -> None:
-        """Assert CS low, clock 4 big-endian bytes MSB-first (Mode 0), deassert CS high."""
-
-    def read_uo(self) -> int:
-        """Read the 8-bit parallel response bus uo_out[7:0]."""
+    def __init__(self, accepted):
+        self.accepted = accepted
+        super().__init__("TX FIFO full after %d bytes" % accepted)
 
 
 class RP2350DemoBoardTransport:
     """MicroPython transport for the Tiny Tapeout RP2350 demo board.
 
-    Example on the TT demo board (MicroPython REPL):
-        from machine import Pin, SPI
-        from ttboard.demoboard import DemoBoard
-        tt = DemoBoard()
-        tt.shuttle.tt_um_kashif_protocol_emulator.enable()
-        tt.clock_project_PWM(50_000_000)
-        transport = RP2350DemoBoardTransport(
-            spi=SPI(0, baudrate=2_000_000, polarity=0, phase=0, bits=8, firstbit=SPI.MSB,
-                    sck=Pin(10), mosi=Pin(9)),
-            cs=Pin(11, Pin.OUT, value=1),
-            read_uo_fn=lambda: int(tt.output_byte),
-        )
+    Supply SPI and CS wired to ui[2], ui[0] and ui[1] respectively.
     """
 
     def __init__(self, spi, cs, read_uo_fn):
@@ -81,27 +64,34 @@ class RP2350DemoBoardTransport:
 class ProtocolEmulatorHost:
     """High-level controller for loading and operating all 4 protocol tiles."""
 
-    def __init__(self, transport: HostTransport):
+    def __init__(self, transport):
         self.transport = transport
 
     def send(self, frame: int) -> None:
         self.transport.send_frame(frame_bytes_msb_first(frame))
 
-    def select(self, tile: int, resp: Response) -> int:
+    def select(self, tile: int, resp) -> int:
         self.send(select_frame(tile, resp))
         return self.transport.read_uo()
 
     def set_owner(self, tile: int, mask: int) -> None:
-        self.send(set_owner_frame(tile, mask))
+        frame = set_owner_frame(tile, mask)
+        if self.status(tile) & 0x80:
+            raise RuntimeError("cannot change ownership while running")
+        self.send(frame)
+        if self.select(tile, Response.OWNER_MASK) != mask:
+            raise RuntimeError("pin ownership rejected")
 
     def set_sync_bypass(self, mask: int) -> None:
         self.send(sync_bypass_frame(mask))
 
-    def load_program(self, tile: int, words: Sequence[int], *, verify: bool = True) -> int:
+    def load_program(self, tile: int, words, *, verify: bool = True) -> int:
         """Transactionally load 16-bit instruction words into `tile` and commit."""
-        self.send(load_begin_frame(tile, len(words)))
-        for addr, word in enumerate(words):
-            self.send(program_frame(tile, addr, word))
+        begin = load_begin_frame(tile, len(words))
+        frames = [program_frame(tile, addr, word) for addr, word in enumerate(words)]
+        self.send(begin)
+        for frame in frames:
+            self.send(frame)
         self.send(load_commit_frame(tile))
         loader_status = self.select(tile, Response.LOADER)
         if verify and loader_status != 0x20:
@@ -110,11 +100,28 @@ class ProtocolEmulatorHost:
             )
         return loader_status
 
-    def tx_push(self, tile: int, data: Sequence[int] | bytes) -> None:
-        for byte in data:
-            self.send(tx_push_frame(tile, int(byte)))
+    def tx_push(self, tile: int, data, *, max_polls=64) -> None:
+        """Bound polling per byte. A single host must own the command bus."""
+        if max_polls < 1:
+            raise ValueError("max_polls must be positive")
+        for index, byte in enumerate(data):
+            frame = tx_push_frame(tile, int(byte))
+            for _ in range(max_polls):
+                status = self.status(tile)
+                if not status & 0x10:
+                    self.send(frame)
+                    break
+                if not status & 0x80:
+                    raise FifoFull(index)
+            else:
+                raise FifoFull(index)
 
     def rx_pop(self, tile: int) -> int:
+        if self.status(tile) & 0x02:
+            raise RuntimeError("RX FIFO empty")
+        return self._read_rx(tile)
+
+    def _read_rx(self, tile):
         value = self.select(tile, Response.RX_DATA)
         self.send(rx_pop_frame(tile))
         return value
@@ -122,7 +129,7 @@ class ProtocolEmulatorHost:
     def rx_drain(self, tile: int) -> list[int]:
         out: list[int] = []
         while (self.select(tile, Response.STATUS) & 0x02) == 0:
-            out.append(self.rx_pop(tile))
+            out.append(self._read_rx(tile))
         return out
 
     def fifo_clear(self, tile: int, *, tx: bool = True, rx: bool = True) -> None:

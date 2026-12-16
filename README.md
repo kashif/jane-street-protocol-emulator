@@ -12,7 +12,7 @@ Rather than implementing fixed single-purpose peripherals, `tt_um_kashif_protoco
 - **Elastic `192`-word (`64 + 32 + 64 + 32`) bank pool** ([src/bank_pool.v](src/bank_pool.v)):
   - Run **4 protocols simultaneously** (`64w + 32w + 64w + 32w`),
   - Run **2 medium tiles** (`96w + 96w`),
-  - Borrow `B0+B1+B2` on `T0` (**`160w`**, e.g. a 248-byte jumbo 10BASE-T Ethernet frame) while `T3` runs concurrently on `B3` (`32w`), or
+  - Borrow `B0+B1+B2` on `T0` (**`160w`**, e.g. a 248-byte 10BASE-T Ethernet frame) while `T3` runs concurrently on `B3` (`32w`), or
   - Combine all four banks into a **`192w` super-tile** on `T0`.
 - **Orthogonal 16-bit ISA (`0x0`–`0xF`)** ([architecture/v2_isa.py](architecture/v2_isa.py)):
   - 12-bit `DELAY` (`1..4096` ticks) + 12-bit per-tile clock prescaler (`1..4096` clocks/tick),
@@ -23,6 +23,8 @@ Rather than implementing fixed single-purpose peripherals, `tt_um_kashif_protoco
 - **Silicon-safe host interface** ([src/host_spi_msb.v](src/host_spi_msb.v)): 32-bit MSB-first Mode-0 SPI with 3-stage input sync, transactional `LOAD_BEGIN` / `PROGRAM` / `LOAD_COMMIT`, `CMD_STOP`, `CMD_FIFO_CLEAR`, and default-on 2-FF `uio_in` synchronizers with per-pin `CMD_SYNC_BYPASS`.
 
 ## Measured CMOS5L `8x4` physical signoff (`post-route` measured)
+
+The physical and gate-level results below predate the sticky loader error fix. Rebuild before submission.
 
 Hardened on `ihp-sg13cmos5l` (`1724.16 × 710.64 µm`, `1,208,170 µm²` core area, `RT_MAX_LAYER=Metal4`, `CLOCK_PERIOD=20 ns`, LibreLane `3.1.0.dev4`):
 
@@ -47,21 +49,21 @@ Three protocols (**ARM SWD**, **Bosch CAN 2.0A**, and **PS/2 RX**) were held out
 | UART 115200 baud full-duplex @ 50 MHz | `13 + 14` words | `RTL measured` / `post-route` | Concurrent TX + 2-FF-synced RX on 2 tiles |
 | SPI controller (Modes 0–3, full-duplex) | `16` words | `RTL measured` / `post-route` | Arbitrary-length FIFO burst |
 | I2C write (clock stretch + NACK abort) | `29` words | `RTL measured` / `post-route` | Multi-byte open-drain FIFO + conditional STOP |
-| WS2812B LED strip (50 MHz) | `18` words | `RTL measured` / `post-route` | Unlimited-length FIFO `TX_BYTE` strip |
-| 10BASE-T Ethernet (50 MHz) | `48`w min / `136`w jumbo | `RTL measured` / `post-route` | 64 B min through 248 B jumbo via elastic banks |
+| WS2812B LED strip (50 MHz) | `18` words | `RTL measured` / `post-route` | FIFO playback latches on empty |
+| 10BASE-T Ethernet (50 MHz) | `48`w min / `136`w for 248 B | `RTL measured` / `post-route` | 64 B min through 248 B via elastic banks |
 | **[Held-out] PS/2 keyboard RX** | `32` words | `RTL measured` / `post-route` | On-chip start / odd-parity / stop validation |
 | **[Held-out] ARM SWD 32-bit read** | `55` words | `RTL measured` / `post-route` | Turnaround, autonomous `WAIT` retry, `FAULT`, parity |
 | **[Held-out] Bosch CAN 2.0A TX** | `48` words | `RTL measured` / `post-route` | Zero-jitter dynamic 5-bit NRZ bit-stuffing |
 
 ## Verification methodology
 
-1. **Python architecture, assembler & loader suite (`modeled`):** `69/69` passing (`make architecture-test`).
+1. **Python architecture, assembler & loader suite (`modeled`):** `71/71` passing (`make architecture-test`).
 2. **Yosys SAT formal safety proofs (`RTL measured`, [formal/verify_v2.py](formal/verify_v2.py)):** `9/9` safety invariant families mathematically proven from arbitrary 0/1 ASIC power-up flip-flop states (reset base case + unbounded 1-step temporal k-induction):
    - All 6 pairwise disjoint pin-ownership invariants across Tiles 0–3;
    - All 4 elastic bank-exclusion invariants across Banks `B0`–`B3`;
    - High-Z `uio_oe == 0` on reset, halt, stop, and active loading; unarmed tile cannot execute; `running`/`halted` mutual exclusion; program-length and FIFO-count bounds.
 3. **Cocotb RTL & routed CMOS5L gate-level verification ([test/test.py](test/test.py)):**
-   - **RTL (`16/16` PASS):** 30-trial cycle-accurate differential fuzzer across all 16 opcodes and 16 branch conditions, 4 simultaneous protocols on Tiles 0–3, 248 B jumbo Ethernet elastic bank pooling, inter-tile hardware trigger + exact 1-clock edge timestamping, multi-byte I2C stretch/NACK, loader/ownership/async host SPI safety, and all 3 held-out protocols (ARM SWD, CAN 2.0A, PS/2 RX).
+   - **RTL (`18/18` PASS):** 30-trial cycle-accurate differential fuzzer across all 16 opcodes and 16 branch conditions, 4 simultaneous protocols on Tiles 0–3, 248 B Ethernet elastic bank pooling, inter-tile hardware trigger + exact 1-clock edge timestamping, multi-byte I2C stretch/NACK, loader/ownership/async host SPI safety, and all 3 held-out protocols (ARM SWD, CAN 2.0A, PS/2 RX).
    - **Routed CMOS5L Gate-Level (`make -C test GATES=yes`):** Full-chip verification against the routed `39,837`-cell `ihp-sg13cmos5l` netlist.
 
 ## Quickstart

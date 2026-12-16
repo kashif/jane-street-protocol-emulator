@@ -158,7 +158,18 @@ def i2c_write_driver(
 
 
 def ws2812b_fifo_driver(*, pin: int = 0, dummy_pin: int = 7) -> list[int]:
-    """Stream unlimited WS2812B-V5/W GRB bytes from TX FIFO at 50 MHz."""
+    """Transmit prefilled FIFO bytes, latching on empty."""
+    return _ws2812b_program(pin, dummy_pin, None)
+
+
+def ws2812b_frame(grb: bytes, *, pin: int = 0, dummy_pin: int = 7) -> list[int]:
+    """Preload up to 85 pixels for uninterrupted playback at 50 MHz."""
+    if not grb or len(grb) % 3 or len(grb) > 255:
+        raise ValueError("expected 1..85 complete GRB pixels")
+    return _ws2812b_program(pin, dummy_pin, grb)
+
+
+def _ws2812b_program(pin, dummy_pin, grb):
     b = ProgramBuilder()
     b.set_shift_cfg(msb_first=True)
     b.set_out(0)
@@ -168,12 +179,16 @@ def ws2812b_fifo_driver(*, pin: int = 0, dummy_pin: int = 7) -> list[int]:
         zero=((1, 15), (0, 48)),  # 300 ns high, 960 ns low
         one=((1, 32), (0, 31)),   # 640 ns high, 620 ns low
     )
-    b.label("next_byte")
-    b.jmp("latch", JmpCond.TX_EMPTY)
-    b.load_tx()
-    b.symbol_stream_tx_byte()
-    b.jmp("next_byte")
-    b.label("latch")
+    if grb is None:
+        b.label("next_byte")
+        b.jmp("latch", JmpCond.TX_EMPTY)
+        b.load_tx()
+        b.symbol_stream_tx_byte()
+        b.jmp("next_byte")
+        b.label("latch")
+    else:
+        # INLINE consumes bit 0 first, WS2812B sends the MSB first.
+        b.symbol_stream_inline(bytes(int(f"{byte:08b}"[::-1], 2) for byte in grb))
     b.delay(15_000)  # 300 us reset latch at 50 MHz (only 4 DELAY instructions!)
     b.halt()
     return b.build()
