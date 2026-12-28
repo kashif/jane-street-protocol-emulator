@@ -1,80 +1,80 @@
-# Verification & Architecture Decision Summary
+# Verification & Design Decisions
 
-This document consolidates the verification evidence, measurement labels, rejected alternatives, and known limits for **`tt_um_kashif_protocol_emulator`** (4-tile elastic-bank protocol emulator, IHP SG13CMOS5L `8x4`).
+This page pulls together the evidence behind **`tt_um_kashif_protocol_emulator`** (IHP SG13CMOS5L `8x4`, 50 MHz). To keep projections separate from measurements, every result is labeled as **`modeled`**, **`RTL measured`**, **`post-route`**, or **`not yet silicon-measured`**.
 
-Every metric below is explicitly labeled as **`modeled`**, **`RTL measured`**, **`post-route`**, or **`not yet silicon-measured`** so projections are never mixed with measurements.
+## 1. Test and signoff summary
 
----
-
-## 1. Evidence Summary
-
-| Layer | Suite / Tool | Result | Label |
+| Check | Command / Tool | Result | Label |
 |---|---|---|---|
-| Python models, ISA, assembler, RP2350 loader & demo | `python3 -m pytest -q architecture/tests software/tests` | **76/76 PASS** (incl. 1-Wire & JTAG held-out models + `demo_rp2350.py`) | `modeled` |
-| Formal safety proofs (v2 production) | `python3 formal/verify_v2.py` (Yosys SAT) | **9/9 invariant families PROVEN** (arbitrary 0/1 power-up reset + unbounded 1-step k-induction) | `RTL measured` |
-| Formal safety proofs (v1 archived baseline) | `python3 formal/verify_invariants.py` (Yosys SAT) | **7/7 invariant families PROVEN** | `RTL measured` |
-| Production RTL cocotb + 30-trial differential fuzzer | `make -C test` (Icarus Verilog 13, cocotb) | **18/18 PASS** | `RTL measured` |
-| Archived v1 PIO differential fuzzer (40 trials) | `make -C test/pio` | **6/6 PASS** | `RTL measured` |
-| Physical CMOS5L `8x4` PnR, STA, DRC & LVS | LibreLane `3.1.0.dev4` (`runs/repair16`) | **54.48%** util (`658,166 µm²`, `39,875` cells), **+6.176 ns** slow setup, **+0.108 ns** fast hold, **0** DRC/LVS/slew/cap/antenna/lint | `post-route` |
-| Routed CMOS5L gate-level cocotb | `make -C test GATES=yes` (`runs/repair16` netlist) | **17/17 full-chip tests PASS** (standalone `u_solo` fuzzer skipped in `GATES=yes`) | `post-route` |
-| Independent Tiny Tapeout precheck | `tt/precheck/precheck.py` + full KLayout `ihp-sg13cmos5l.drc` | **10/10 PASS** (GDS/LEF/netlist byte-identical to `runs/repair16`) | `post-route` |
-| RP2350 MicroPython loopback | Unix MicroPython vs simulated SPI loopback | **PASS** | `modeled` |
-| Physical RP2350 demo-board bring-up & shuttle silicon | March 2027 CMOS5L shuttle | Pending fabrication / bench test | `not yet silicon-measured` |
+| Models, ISA, assembler, loader & demo | `make architecture-test` | 76/76 pass (82/82 with optional `ortools` planner tests) | `modeled` |
+| Formal safety proofs (production v2) | `python3 formal/verify_v2.py` | 9/9 invariant families proven (Yosys SAT) | `RTL measured` |
+| Formal safety proofs (archived v1) | `python3 formal/verify_invariants.py` | 7/7 invariant families proven | `RTL measured` |
+| Production RTL suite + 30-trial fuzzer | `make -C test` | 18/18 pass (Icarus Verilog 13, cocotb) | `RTL measured` |
+| Archived v1 PIO fuzzer (40 trials) | `make -C test/pio` | 6/6 pass | `RTL measured` |
+| CMOS5L `8x4` PnR, STA, DRC & LVS | LibreLane `3.1.0.dev4` (`runs/repair16`) | 54.48% util (`658,166 µm²`, `39,875` cells), +6.176 ns setup, +0.108 ns hold, 0 DRC/LVS/slew/cap/antenna/lint | `post-route` |
+| Routed gate-level simulation | `make -C test GATES=yes` (`runs/repair16`) | 17/17 full-chip tests pass (standalone `u_solo` fuzzer skipped in GL) | `post-route` |
+| Tiny Tapeout precheck | `tt/precheck/precheck.py` + KLayout `ihp-sg13cmos5l.drc` | 10/10 pass (byte-identical to `runs/repair16`) | `post-route` |
+| RP2350 MicroPython loopback | Unix MicroPython vs simulated SPI loopback | Pass | `modeled` |
+| Demo-board & fabricated silicon test | March 2027 CMOS5L shuttle | Waiting on fabrication and bench hardware | `not yet silicon-measured` |
 
----
+## 2. Formal safety proofs (`formal/verify_v2.py`)
 
-## 2. Formally Proven Safety Invariants (`formal/verify_v2.py`)
+In real ASICs, flip-flops do not reliably power up at zero. Our Yosys SAT script handles that explicitly:
 
-Both checks run with **no zero-init assumption** on flip-flops:
-1. **Reset base case:** Starting from any arbitrary 0/1 ASIC power-up state, asserting `rst_n=0` for 1 clock establishes every invariant.
-2. **Unbounded 1-step k-induction:** From any state satisfying the invariants, no sequence of SPI or `uio_in` inputs can ever violate them.
+1. **Reset base case:** Start from any arbitrary 0/1 flip-flop state, assert `rst_n = 0` for one cycle, and verify every invariant holds from then on.
+2. **Unbounded 1-step k-induction:** From any state where the invariants hold, prove no sequence of host SPI frames or `uio_in` pin transitions can break them.
 
-Proven families:
-1. Pairwise disjoint pin ownership across all 4 tiles (all 6 pairs: `owner_i & owner_j == 0`).
-2. Elastic bank exclusion across `B0..B3` (`T0` vs `T1/T2/T3`, `T2` vs `T3`).
-3. Top-level `uio_oe == 0` whenever all 4 tiles are inactive.
-4. Per-tile `pin_oe == 0` whenever inactive or halted.
-5. Active program load stops that tile, disarms `program_ready`, and releases its pins.
-6. No tile can execute without a committed valid load.
-7. `running` and `halted` are strictly mutually exclusive across all 4 tiles.
-8. Declared program length stays within elastic bounds (`192 / 32 / 96 / 32`).
-9. TX and RX FIFO counts remain strictly within `0..8` across all 4 tiles.
+The nine proven invariant families cover:
 
----
+- Pairwise disjoint pin ownership across all 4 tiles (all 6 pairs satisfy `owner_i & owner_j == 0`).
+- Elastic bank exclusion across `B0`–`B3` (`T0` never overlaps `T1`/`T2`/`T3`, and `T2` never overlaps `T3`).
+- Top-level `uio_oe == 0` whenever all four tiles are inactive.
+- Per-tile `pin_oe == 0` whenever a tile is inactive or halted.
+- Starting a program load stops that tile, clears `program_ready`, and releases its pins.
+- No tile can run without a committed, valid program load.
+- `running` and `halted` are mutually exclusive on every tile.
+- Declared program lengths stay within elastic bounds (`192 / 32 / 96 / 32`).
+- TX and RX FIFO counts stay strictly within `0..8` on every tile.
 
-## 3. Held-Out Generalization Proof (Zero RTL Changes)
+In v1, this exact proof setup caught a real bug where a stray `LOAD_COMMIT` sent during execution cleared `program_ready` without aborting the running engine.
 
-All five protocols below were implemented **solely in software** against the frozen v2 ISA ([`software/v2_held_out.py`](../software/v2_held_out.py)):
+## 3. Held-out protocols (zero RTL changes)
 
-| Held-Out Protocol | Words | Bank Fit | Verification | Label |
+After freezing the v2 ISA, we wrote five held-out protocols purely in software in [software/v2_held_out.py](../software/v2_held_out.py):
+
+| Protocol | Words | Bank fit | What is checked | Label |
 |---|---:|---|---|---|
-| **ARM SWD 32-bit read** (turnaround, `WAIT` retry, `FAULT`, parity) | `55` | Single `64w` bank | `OK`, `WAIT×2→OK`, `FAULT` | `RTL measured` + `post-route` |
-| **Bosch CAN 2.0A TX** (zero-jitter dynamic 5-bit NRZ stuffing) | `48` | Single `64w` bank | 5 adversarial bytes (`[0x00, 0x00, 0xFF, 0xFF, 0xA5]`) | `RTL measured` + `post-route` |
-| **PS/2 keyboard RX** (on-chip start, odd-parity, stop reject) | `32` | Single `32w` bank | Valid `0x1C`/`0xF0`, bad parity, bad stop | `RTL measured` + `post-route` |
-| **1-Wire** (open-drain reset/presence, 1 B write, 1 B read) | `27` | Single `32w` bank | Present & absent target, open-drain check | `modeled` |
-| **IEEE 1149.1 JTAG TAP `IDCODE` read** (5×TLR → 32-bit TDO → Exit1-DR) | `36` | Single `64w` bank | Full 16-state TAP FSM starting from `SELECT_IR` | `modeled` |
+| ARM SWD 32-bit read | 55 | One 64w bank | Turnaround, `WAIT×2 → OK` retry, `FAULT` abort, parity | `RTL measured` + `post-route` |
+| Bosch CAN 2.0A TX | 48 | One 64w bank | Dynamic 5-bit NRZ bit-stuffing across `[0x00, 0x00, 0xFF, 0xFF, 0xA5]` | `RTL measured` + `post-route` |
+| PS/2 keyboard RX | 32 | One 32w bank | Valid `0x1C`/`0xF0`, bad odd parity, bad stop bit rejected on-chip | `RTL measured` + `post-route` |
+| 1-Wire | 27 | One 32w bank | Open-drain reset/presence (present & absent), 1 B write and read | `modeled` |
+| JTAG TAP `IDCODE` read | 36 | One 64w bank | 16-state IEEE 1149.1 FSM from `SELECT_IR`, 32-bit TDO capture, `Exit1-DR` on bit 32 | `modeled` |
 
----
+## 4. Key design decisions and what we rejected
 
-## 4. Key Architecture Decisions & Rejected Alternatives
+Full experiment notes live in [architecture/experiments/](../architecture/experiments/). Here are the main calls that shaped the final chip:
 
-Summarized from [`architecture/experiments/`](../architecture/experiments/):
-
-| Decision | Chosen | Rejected Alternative | Measured Reason |
+| Choice | What we picked | What we dropped | Why |
 |---|---|---|---|
-| Execution model | Cycle-executed PIO-like tiles (`0001`) | Deadline/event queue | Better determinism and simpler worst-case timing closure on 130 nm CMOS |
-| Instruction width | 16-bit orthogonal ISA (`0x0`–`0xF`) | 24/32-bit words | Fits more instructions per bank without doubling register/mux area |
-| Concurrency | 4 pin-owned tiles (`T0`–`T3`) | Single 64w engine (`v1`) | `v1` used only **14.12%** of the `8x4` die (`0013`); `v2` uses **54.48%** and runs 4 protocols simultaneously |
-| Program storage | Elastic `192w` FF pool (`64+32+64+32`) | Fixed `256w` + `16 B` FIFOs | `256w` synthesis was `698,676 µm²` (57.8% pre-PnR); right-sizing to `192w` + `8 B` FIFOs closed Metal4 with **0 DRC** and **+6.176 ns** slack |
-| Host SPI order | Standard MSB-first Mode 0 (`host_spi_msb.v`) | `v1` LSB-first SPI | Matches RP2350 PL022 hardware `machine.SPI` natively |
-| Slow-corner slew closure | `RUN_POST_GRT_DESIGN_REPAIR: true`, `55%` slew margin | Legacy deprecated OpenLane keys | Cleared 5 slow-corner slew violations to **0** while improving setup slack to **+6.176 ns** |
-| Core cell exclusion | `EXTRA_EXCLUDED_CELLS: ["sg13cmos5l_IOPad*"]` | Default cell list | Prevented ABC from mapping a high-fanout internal buffer to a 3.3 V bond-pad cell |
+| Execution model | Cycle-executed PIO-like tiles (`0001`) | Deadline / event queue | Simpler worst-case timing and exact cycle determinism on 130 nm CMOS |
+| Instruction width | 16-bit orthogonal ISA (`0x0`–`0xF`) | 24- or 32-bit words | Doubles density per bank without bloating muxes and registers |
+| Concurrency | 4 pin-owned tiles (`T0`–`T3`) | Single 64w engine (`v1`) | `v1` left 86% of the `8x4` die unused (`14.12%`); `v2` uses 54.48% and runs 4 protocols at once |
+| Program memory | Elastic `192w` FF pool (`64+32+64+32`) | `256w` + `16 B` FIFOs | `256w` synthesized to `698,676 µm²` (57.8% pre-PnR); `192w` + `8 B` FIFOs closed Metal4 with 0 DRC and +6.176 ns slack |
+| Host SPI format | MSB-first Mode 0 (`host_spi_msb.v`) | `v1` LSB-first SPI | Matches RP2350 PL022 hardware `machine.SPI` natively |
+| Slow-corner slew fix | `RUN_POST_GRT_DESIGN_REPAIR: true`, 55% slew margin | Deprecated OpenLane keys | Cleared 5 slow-corner slew violations to 0 while keeping +6.176 ns setup slack |
+| Cell exclusion | `EXTRA_EXCLUDED_CELLS: ["sg13cmos5l_IOPad*"]` | Default cell list | Stopped ABC from choosing a 3.3 V bond-pad cell as an internal high-fanout buffer |
 
----
+## 5. Optional OR-Tools CP-SAT toolchain (`software/v2_planner.py`)
 
-## 5. Known Limitations (Honest Scope)
+We also built an optional OR-Tools (`9.15`) solver for the software side (no RTL impact, skipped automatically in CI when `ortools` is not installed):
 
-- **8-byte local FIFO depth:** SPI and WS2812B drivers demonstrated here prefill up to 8 bytes before starting and finish on `TX_EMPTY`. Higher-rate continuous streaming would require host pacing or deeper FIFOs/DMA in a future revision.
-- **External physical layers required:** Open-drain buses (I2C, 1-Wire) need external pull-ups; CAN and 10BASE-T require external transceivers/magnetics.
-- **Sticky loader errors:** After `b751b73`, a successful `CMD_SET_OWNER` preserves any sticky `load_error` until a fresh valid `LOAD_BEGIN` clears it.
-- **Silicon not yet fabricated:** All timing and electrical numbers are post-route STA (`ihp-sg13cmos5l`) until the March 2027 shuttle returns.
+- **Elastic bank & pin-owner packing:** Confirmed that all four held-out protocols (`CAN 48w + PS/2 32w + SWD 55w + 1-Wire 27w` = 162/192 words) fit simultaneously with disjoint pins, and cleanly flags infeasible requests.
+- **Timing optimization @ 50 MHz:** Found `div=31, bit_ticks=14` for UART 115200 (**0.0064%** error vs 0.47% hand-picked), exact **0.0000%** solutions for MIDI (31,250 Hz) and CAN (1 MHz), and `0.79%` for WS2812B (800 kHz).
+- **Peephole `DELAY` audit:** Verified all 11 protocol drivers already have 0 foldable consecutive `DELAY` words.
+
+## 6. Known limitations
+
+- **8-byte local FIFOs:** The SPI and WS2812B examples prefill up to 8 bytes before starting and stop on `TX_EMPTY`. Continuous streaming of long payloads would need host pacing or deeper FIFOs in a future revision.
+- **External electrical layers:** Open-drain buses (I2C, 1-Wire) need external pull-ups. Differential standards like CAN and 10BASE-T need external transceivers or magnetics.
+- **Sticky load errors:** After `b751b73`, a valid `CMD_SET_OWNER` preserves any sticky `load_error` until a fresh `LOAD_BEGIN` clears it.
+- **No fabricated silicon yet:** All physical timing and power figures are post-route STA (`ihp-sg13cmos5l`) until the March 2027 shuttle returns.
