@@ -44,12 +44,12 @@ Frames have **exactly 32 rising SCLK edges** while `CS_n` (`ui[1]`) is low, **MS
 
 ## Instruction set
 
-All instructions are 16 bits wide (`[15:12]` opcode, `[11:8]` 4-bit aux/duration/condition/sub-op, `[7:0]` immediate). Every timed instruction executes for `(aux + 1)` prescaled ticks (`1..16` ticks, where each tick is `(div + 1)` system clocks via a 12-bit prescaler `1..4096`).
+All instructions are 16 bits wide (`[15:12]` opcode, `[11:8]` 4-bit aux/duration/condition/sub-op, `[7:0]` immediate). Each SET_OUT, SET_OE, SAMPLE, SHIFT_OUT or SHIFT_IN instruction executes for `(aux + 1)` prescaled ticks (`1..16` ticks, where each tick is `(div + 1)` system clocks via a 12-bit prescaler `1..4096`).
 
 | Opcode | Mnemonic | Operation |
 |---:|---|---|
-| `0x0` | `SET_OUT` | Drive output values (`imm[7:0]`), masked by `pin_mask` and `owner_mask` |
-| `0x1` | `SET_OE` | Drive output enables (`imm[7:0]`), masked by `pin_mask` and `owner_mask` |
+| `0x0` | `SET_OUT` | Drive output values (`imm[7:0]`), all eight local bits replaced, externally masked by `owner_mask` |
+| `0x1` | `SET_OE` | Drive output enables (`imm[7:0]`), all eight local bits replaced, externally masked by `owner_mask` |
 | `0x2` | `SAMPLE` | Latch `synced_pin_in & imm[7:0]` into `sample_data` |
 | `0x3` | `DELAY` | Hold current pin state for `1..4096` ticks (`{aux, imm} + 1`) |
 | `0x4` | `JMP_COND` | Conditional jump to `imm[7:0]` on 16 conditions (`ALWAYS`, `PIN_EQ/NE`, `TIMEOUT/NOT_TIMEOUT`, `TX_EMPTY/NOT_EMPTY`, `RX_FULL`, `RX_BIT0/7`, `SAMPLE_NZ/Z`, `EVT_NZ/Z`, `RX_PARITY_ODD`, `OUT_BIT_ONE`) |
@@ -60,9 +60,9 @@ All instructions are 16 bits wide (`[15:12]` opcode, `[11:8]` 4-bit aux/duration
 | `0x9` | `SHIFT_IN` | Shift 1 bit from selected pin into `rx_shift` with optional atomic side-set clock pin |
 | `0xA` | `SET_LOOP` | Load 8-bit loop counter `L0` (`aux[0]=0`) or `L1` (`aux[0]=1`) |
 | `0xB` | `LOOP_JNZ` | Decrement `L0`/`L1` and branch to `imm[7:0]` if nonzero |
-| `0xC` | `HOLD_PAIR` | Hold selected two-pin level `{p1, p0}` for `1..64` ticks |
+| `0xC` | `HOLD_PAIR` | Hold selected two-pin level `{p1, p0}` for `1..256` ticks |
 | `0xD` | `SYM_CFG` | Configure symbol pair pins, 4 two-bit phase levels, and 4 phase durations (`T0A/T0B/T1A/T1B`) |
-| `0xE` | `SYM_STREAM` | Stream `INLINE` packed bytes from instruction memory or `TX_BYTE` directly from TX FIFO |
+| `0xE` | `SYM_STREAM` | Stream `INLINE` packed bytes from instruction memory or `TX_BYTE` from `tx_shift` after `LOAD_TX` |
 | `0xF` | `HALT` | Halt tile execution and immediately release all owned protocol pins |
 
 ## Responses
@@ -76,8 +76,8 @@ All instructions are 16 bits wide (`[15:12]` opcode, `[11:8]` 4-bit aux/duration
 | `2` | `RX_DATA` | Oldest byte at head of selected tile's RX FIFO |
 | `3` | `PC_LO` | Lower 8 bits of selected tile program counter |
 | `4` | `LOADER` | `{load_error, load_active, program_ready, 5'b0}` |
-| `5` | `SYNC_BYPASS` | Global 8-bit `pin_sync_bypass` mask |
-| `6` | `OWNER_MASK` | Selected tile's 8-bit pin ownership mask |
+| `5` | `OWNER_MASK` | Selected tile's 8-bit pin ownership mask |
+| `6` | `SYNC_BYPASS` | Global 8-bit `pin_sync_bypass` mask |
 | `7` | `EVT_FLAGS` | `{4'b0, evt_flags[3:0]}` inter-tile event bus state |
 
 A successful SET_OWNER preserves any loader error. Begin a fresh valid load to clear the error.

@@ -24,17 +24,17 @@ Rather than implementing fixed single-purpose peripherals, `tt_um_kashif_protoco
 
 ## Measured CMOS5L `8x4` physical signoff (`post-route` measured)
 
-The physical and gate-level results below predate the sticky loader error fix. Rebuild before submission.
+The loader revision uses a 55% slew repair margin after placement and global routing. All 10 Tiny Tapeout prechecks passed on the 8×4 build, including full KLayout SG13CMOS5L DRC.
 
 Hardened on `ihp-sg13cmos5l` (`1724.16 × 710.64 µm`, `1,208,170 µm²` core area, `RT_MAX_LAYER=Metal4`, `CLOCK_PERIOD=20 ns`, LibreLane `3.1.0.dev4`):
 
-| Metric (`post-route` measured) | Hardened v1 (`f887e6a`) | Production v2 (`runs/wokwi`) |
+| Metric (`post-route` measured) | Hardened v1 (`f887e6a`) | Production v2 (`runs/repair16`) |
 |---|---:|---:|
 | Verilator lint errors / warnings | 0 / 1 | **0 / 0** |
-| Post-route standard-cell utilization | 14.12% | **54.12%** (`653,868 µm²`, `39,837` cells) |
-| Worst-corner setup slack @ 50 MHz (`slow 1.08V 125°C`) | +5.906 ns | **+6.174 ns** (~72.3 MHz worst-corner) |
-| Typical setup slack @ 50 MHz (`typ 1.20V 25°C`) | — | **+11.179 ns** (~113.4 MHz typical) |
-| Worst hold slack (`fast 1.32V -40°C`) | +0.109 ns | **+0.107 ns** (`0` hold violations) |
+| Post-route standard-cell utilization | 14.12% | **54.48%** (`658,166 µm²`, `39,875` cells) |
+| Worst-corner setup slack @ 50 MHz (`slow 1.08V 125°C`) | +5.906 ns | **+6.176 ns** (~72.3 MHz worst-corner) |
+| Typical setup slack @ 50 MHz (`typ 1.20V 25°C`) | — | **+11.155 ns** (~113.1 MHz typical) |
+| Worst hold slack (`fast 1.32V -40°C`) | +0.109 ns | **+0.108 ns** (`0` hold violations) |
 | Max slew / Max cap violations | 0 / 0 | **0 / 0** |
 | Detailed-router DRC / Antenna violations | 0 / 0 | **0 / 0** |
 | Magic DRC / Illegal overlaps | 0 / 0 | **0 / 0** |
@@ -47,7 +47,7 @@ Three protocols (**ARM SWD**, **Bosch CAN 2.0A**, and **PS/2 RX**) were held out
 | Workload | Code Size | Label | Capability |
 |---|---:|---|---|
 | UART 115200 baud full-duplex @ 50 MHz | `13 + 14` words | `RTL measured` / `post-route` | Concurrent TX + 2-FF-synced RX on 2 tiles |
-| SPI controller (Modes 0–3, full-duplex) | `16` words | `RTL measured` / `post-route` | Arbitrary-length FIFO burst |
+| SPI controller (Modes 0–3, full-duplex) | `16` words | `RTL measured` / `post-route` | Up to 8 bytes prefilled, ends on TX empty |
 | I2C write (clock stretch + NACK abort) | `29` words | `RTL measured` / `post-route` | Multi-byte open-drain FIFO + conditional STOP |
 | WS2812B LED strip (50 MHz) | `18` words | `RTL measured` / `post-route` | FIFO playback latches on empty |
 | 10BASE-T Ethernet (50 MHz) | `48`w min / `136`w for 248 B | `RTL measured` / `post-route` | 64 B min through 248 B via elastic banks |
@@ -64,7 +64,7 @@ Three protocols (**ARM SWD**, **Bosch CAN 2.0A**, and **PS/2 RX**) were held out
    - High-Z `uio_oe == 0` on reset, halt, stop, and active loading; unarmed tile cannot execute; `running`/`halted` mutual exclusion; program-length and FIFO-count bounds.
 3. **Cocotb RTL & routed CMOS5L gate-level verification ([test/test.py](test/test.py)):**
    - **RTL (`18/18` PASS):** 30-trial cycle-accurate differential fuzzer across all 16 opcodes and 16 branch conditions, 4 simultaneous protocols on Tiles 0–3, 248 B Ethernet elastic bank pooling, inter-tile hardware trigger + exact 1-clock edge timestamping, multi-byte I2C stretch/NACK, loader/ownership/async host SPI safety, and all 3 held-out protocols (ARM SWD, CAN 2.0A, PS/2 RX).
-   - **Routed CMOS5L Gate-Level (`make -C test GATES=yes`):** Full-chip verification against the routed `39,837`-cell `ihp-sg13cmos5l` netlist.
+   - **Routed CMOS5L Gate-Level (`make -C test GATES=yes`):** 17 full-chip tests passed against the routed `39,875`-cell `ihp-sg13cmos5l` netlist.
 
 ## Quickstart
 

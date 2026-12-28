@@ -84,5 +84,6 @@ for the model and RTL evidence.
 ## Host integration follow-up
 
 - [x] Verify bounded FIFO retries, rejected ownership, sticky load errors and preloaded WS2812B playback. Unix MicroPython passed the simulated SPI loopback. Full suite passed 71 Python tests, 9 formal checks and 18 RTL tests.
-- [ ] Regenerate and verify the routed netlist and GDS after the loader RTL change.
+- [x] Rebuild the loader revision in `runs/repair16`. The initial route had five slow-corner slew violations. Enabling post-global-route repair and setting both slew repair margins to 55% cleared them. The 8×4 layout uses 54.48% standard-cell area and meets 50 MHz with +6.176 ns setup and +0.108 ns hold slack. Magic DRC and Netgen LVS reported zero errors. All 17 full-chip gate tests passed.
+- [x] All 10 independent Tiny Tapeout checks passed, including full KLayout SG13CMOS5L DRC. The checked GDS, LEF and netlist match the final outputs byte for byte.
 - [ ] Check SPI wiring and timing on the RP2350 demo board.

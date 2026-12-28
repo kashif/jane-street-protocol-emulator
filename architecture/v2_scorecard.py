@@ -39,7 +39,7 @@ def build_scorecard() -> list[ScorecardRow]:
         ScorecardRow(
             "SPI controller (multi-byte full-duplex)",
             f"{len(v1_spi(0x96))} (1 constant byte TX)",
-            f"{len(spi_fullduplex_driver(mode=0))} (any length, Modes 0-3)",
+            f"{len(spi_fullduplex_driver(mode=0))} (8 bytes prefilled, Modes 0-3)",
             "Unrolled literal TX only",
             "Full-duplex MSB FIFO burst, Modes 0-3",
         ),
@@ -53,14 +53,14 @@ def build_scorecard() -> list[ScorecardRow]:
         ScorecardRow(
             "WS2812B LED strip (50 MHz)",
             f"{len(v1_ws2812(bytes((0x96, 0x35, 0xA7))))} (1 static pixel)",
-            f"{len(ws2812b_fifo_driver())} (unlimited FIFO strip)",
+            f"{len(ws2812b_fifo_driver())} (FIFO latches on empty)",
             "Inline static 1-pixel data",
             "Reusable FIFO TX_BYTE serializer",
         ),
         ScorecardRow(
             "10BASE-T Ethernet frame (50 MHz)",
             f"{len(v1_eth(payload46, 50))} words (64B min only)",
-            f"{len(ethernet_10bt_frame_v2(payload46, 50))} words (up to 248B jumbo via elastic banks)",
+            f"{len(ethernet_10bt_frame_v2(payload46, 50))} words (up to 248B via elastic banks)",
             "Fixed 64-word store (13 words free)",
             "192w elastic pool (64+32+64+32, up to 192w on Tile 0)",
         ),
