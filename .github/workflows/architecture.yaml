@@ -48,4 +48,4 @@ jobs:
         run: make -C test && python -m cocotb_tools.check_results test/results.xml
 
       - name: Verify archived v1 PIO baseline differential fuzzer
-        run: make -C test/pio && python -m cocotb_tools.check_results test/pio/results.xml
+        run: make -C archive/v1/pio && python -m cocotb_tools.check_results archive/v1/pio/results.xml

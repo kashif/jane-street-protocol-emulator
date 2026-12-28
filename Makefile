@@ -24,10 +24,10 @@ v1-formal-test:
 	$(PYTHON) formal/verify_invariants.py
 
 v1-rtl-test:
-	$(MAKE) -C test/v1
+	$(MAKE) -C archive/v1/test
 
 v1-pio-test:
-	$(MAKE) -C test/pio
+	$(MAKE) -C archive/v1/pio
 
 v1-test: v1-formal-test v1-rtl-test v1-pio-test
 

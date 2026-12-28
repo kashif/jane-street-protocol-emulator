@@ -5,8 +5,8 @@
 SIM ?= icarus
 FST ?= -fst # Use more efficient FST format
 TOPLEVEL_LANG ?= verilog
-SRC_DIR := $(abspath $(dir $(lastword $(MAKEFILE_LIST)))/../../src/v1)
-ROOT_DIR := $(abspath $(dir $(lastword $(MAKEFILE_LIST)))/../..)
+SRC_DIR := $(abspath $(dir $(lastword $(MAKEFILE_LIST)))/../src)
+ROOT_DIR := $(abspath $(dir $(lastword $(MAKEFILE_LIST)))/../../..)
 PROJECT_SOURCES = project.v host_spi.v pio_engine.v
 export PYTHONPATH := $(ROOT_DIR):$(PYTHONPATH)
 TIMED_PINS ?= 1

@@ -8,7 +8,7 @@ The goal is simple: instead of hardcoding fixed UART, SPI, and I2C peripherals, 
 
 ## Why it ended up this way
 
-The first version (`src/v1/`) worked well enough to pass Tiny Tapeout DRC, LVS, and precheck, and it even sent a full minimum-size 10BASE-T Ethernet frame. The catch was obvious once we laid it out: it only used **14.12%** of the `8x4` die, could only run one protocol at a time, and ran out of flexibility whenever a protocol needed conditional branching (like ARM SWD retries or CAN bit-stuffing).
+The first single-engine design (`archive/v1/`) worked well enough to pass Tiny Tapeout DRC, LVS, and precheck, and it even sent a full minimum-size 10BASE-T Ethernet frame. The catch was obvious once we laid it out: it only used **14.12%** of the `8x4` die, could only run one protocol at a time, and ran out of flexibility whenever a protocol needed conditional branching (like ARM SWD retries or CAN bit-stuffing).
 
 So we rebuilt around the full silicon budget while keeping the core simple and predictable:
 
@@ -24,7 +24,7 @@ The first `256w + 16 B FIFO` attempt was too big for comfortable Metal4 routing 
 
 All numbers below are post-route measurements from LibreLane `3.1.0.dev4` (`runs/repair16`, `1724.16 × 710.64 µm` die, `1,208,170 µm²` core area, `Metal4` max routing layer, 50 MHz target clock, `RUN_POST_GRT_DESIGN_REPAIR: true`, 55% slew repair margin).
 
-| Metric | v1 baseline (`f887e6a`) | Production v2 (`runs/repair16`) |
+| Metric | Earlier baseline (`f887e6a`) | Production (`runs/repair16`) |
 |---|---:|---:|
 | Verilator lint errors / warnings | 0 / 1 | 0 / 0 |
 | Standard-cell utilization | 14.12% | 54.48% (`658,166 µm²`, `39,875` cells) |
@@ -40,7 +40,7 @@ All 10 independent Tiny Tapeout prechecks passed on `runs/repair16`, including t
 
 ## Protocols and held-out tests
 
-The real test of a protocol emulator is whether it handles protocols you did not design it for. After freezing the v2 ISA, we wrote five held-out protocols purely in software with **zero RTL changes**:
+The real test of a protocol emulator is whether it handles protocols you did not design it for. After freezing the ISA, we wrote five held-out protocols purely in software with **zero RTL changes**:
 
 | Workload | Size | Status | Notes |
 |---|---:|---|---|
@@ -80,7 +80,7 @@ For an optional **OR-Tools CP-SAT** elastic-bank, pin-owner, and timing optimize
 - [docs/verification.md](docs/verification.md): Verification evidence, formal proofs, design decisions, and limits.
 - [software/README.md](software/README.md): Assembler, protocol drivers, and held-out programs.
 - [software/rp2350_loader.py](software/rp2350_loader.py) & [software/demo_rp2350.py](software/demo_rp2350.py): Host loader and runnable 4-tile demo for the RP2350 demo board.
-- [PLAN.md](PLAN.md) & [architecture/experiments/](architecture/experiments/): Engineering log and earlier experiments (`src/v1/` and `test/v1/` remain intact for comparison).
+- [PLAN.md](PLAN.md) & [architecture/experiments/](architecture/experiments/): Engineering log and earlier experiments (`archive/v1/` keeps the original single-engine baseline intact for comparison via `make v1-test`).
 
 ## AI-assisted workflow disclosure
 
