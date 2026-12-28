@@ -31,13 +31,13 @@ VERILOG_SOURCES += $(wildcard $(PDK_LIBS_REF)/$(PDK_CELL_PREFIX)_stdcell/verilog
 VERILOG_SOURCES += $(PDK_LIBS_REF)/$(PDK_CELL_PREFIX)_stdcell/verilog/$(PDK_CELL_PREFIX)_stdcell.v
 
 # Defaults to Tiny Tapeout CI path; override NETLIST=... for local runs
-NETLIST ?= $(PWD)/gate_level_netlist.v
+NETLIST ?= $(CURDIR)/gate_level_netlist.v
 VERILOG_SOURCES += $(NETLIST)
 
 endif
 
 COMPILE_ARGS += -I$(SRC_DIR)
-VERILOG_SOURCES += $(PWD)/tb.v
+VERILOG_SOURCES += $(CURDIR)/tb.v
 TOPLEVEL = tb
 COCOTB_TEST_MODULES = test
 
