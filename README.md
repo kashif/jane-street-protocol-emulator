@@ -54,6 +54,8 @@ Three protocols (**ARM SWD**, **Bosch CAN 2.0A**, and **PS/2 RX**) were held out
 | **[Held-out] PS/2 keyboard RX** | `32` words | `RTL measured` / `post-route` | On-chip start / odd-parity / stop validation |
 | **[Held-out] ARM SWD 32-bit read** | `55` words | `RTL measured` / `post-route` | Turnaround, autonomous `WAIT` retry, `FAULT`, parity |
 | **[Held-out] Bosch CAN 2.0A TX** | `48` words | `RTL measured` / `post-route` | Zero-jitter dynamic 5-bit NRZ bit-stuffing |
+| **[Held-out] 1-Wire reset/presence + 1B wr/rd** | `27` words | `modeled` | Open-drain reset/presence, LSB write & read |
+| **[Held-out] JTAG TAP `IDCODE` read** | `36` words | `modeled` | Exact IEEE 1149.1 5×TLR → 32-bit TDO → Exit1-DR |
 
 ## Verification methodology
 
@@ -78,7 +80,8 @@ PATH="$PWD/.venv/bin:$PATH" make v2-scorecard
 ## Repository guide
 
 - [docs/info.md](docs/info.md): Tiny Tapeout datasheet (pinout, SPI protocol, ISA, responses, external hardware).
-- [software/README.md](software/README.md): Symbolic assembler, protocol drivers, held-out workloads, and RP2350 demo-board loader ([software/rp2350_loader.py](software/rp2350_loader.py)).
+- [docs/verification.md](docs/verification.md): Consolidated verification matrix, proven formal invariants, rejected alternatives, and known limits.
+- [software/README.md](software/README.md): Symbolic assembler, protocol drivers, held-out workloads, RP2350 loader ([software/rp2350_loader.py](software/rp2350_loader.py)), and runnable 4-tile demo ([software/demo_rp2350.py](software/demo_rp2350.py)).
 - [architecture/experiments/0014-frostbite-v2-architecture.md](architecture/experiments/0014-frostbite-v2-architecture.md): Quantitative design and CMOS5L physical closure log.
 - [PLAN.md](PLAN.md): Milestone tracker and release checklist.
 - `src/v1/` and `test/v1/`: Archived hardened v1 baseline preserved for apples-to-apples comparison (`make v1-test`).

@@ -73,24 +73,9 @@ A smaller protocol set with a strong general architecture and convincing
 verification can be competitive. We should therefore optimize for evidence of
 generality rather than the length of a protocol checklist.
 
-## Current prototype
+## Current design
 
-The repository currently contains a deliberately disposable baseline:
-
-- 16 words of six-bit program memory.
-- Drive-low-with-delay and drive-high-with-delay instructions.
-- Jump and halt instructions.
-- One reset-safe bidirectional protocol pin.
-- Parallel program loading for simulation and architectural bring-up.
-- Cocotb tests for reset safety, two separately loaded UART-style frames and a
-  deterministic looping waveform.
-- A 50 MHz target matching the unmodified template `CLOCK_PERIOD` of 20 ns.
-
-This baseline validates the template, test environment, program-loading idea
-and cycle accounting. It is not the proposed competition ISA or host loader.
-Generic Yosys synthesis expands the 16×6 asynchronous-read memory into
-registers, which is acceptable for this spike. Final instruction storage must
-be selected using mapped IHP area and timing results.
+> **Note:** The initial `16×6` spike described in the original Nov 29 draft below has been superseded by the promoted **4-tile elastic-bank v2 cluster** (`tt_um_kashif_protocol_emulator`, `54.48%` utilization on `8x4` CMOS5L, `+6.176 ns` worst setup slack @ 50 MHz, `0` DRC/LVS/slew/cap, `10/10` prechecks, `17/17` GL tests). See [README.md](README.md), [docs/info.md](docs/info.md), and [docs/verification.md](docs/verification.md) for the current signed-off release.
 
 ## Obvious baseline and possible differentiation
 
@@ -222,26 +207,26 @@ memory demand.
 
 - [x] Clone the current IHP Verilog template `main` branch.
 - [x] Set `info.yaml` allocation to `8x4`.
-- [x] Preserve the production `src/config.json` configuration.
+- [x] Preserve the protected Tiny Tapeout section of `src/config.json` (only documented top-section slew/exclusion keys added).
 - [x] Establish a reset-safe, reloadable minimal execution prototype.
 - [x] Establish cocotb 2.0 verification under supported Python 3.13.
 - [x] Establish an executable architecture model and search/held-out workflow.
-- [ ] Create a public project repository and CI history.
-- [ ] Run the first IHP synthesis, GDS and precheck.
+- [x] Create a public project repository and CI history (`https://github.com/kashif/jane-street-protocol-emulator`).
+- [x] Run IHP synthesis, GDS and precheck (`runs/repair16`: 0 DRC/LVS/slew/cap, 10/10 prechecks; CI `gds` running on `c61a30b`).
 - [x] Define the initial workload corpus and quantitative scoring model.
 - [x] Implement independent cycle-accurate architectural models.
 - [x] Complete the first model-only PIO-like versus timed-event comparison.
 - [x] Differentially verify provisional PIO RTL against the model workloads.
-- [ ] Implement and physically measure the selected complete candidate.
-- [ ] Freeze the ISA and host-loading interface.
-- [ ] Implement assembler/compiler and disassembler.
-- [ ] Demonstrate UART, SPI and I2C programs.
-- [ ] Freeze RTL/ISA before held-out protocol evaluation.
-- [ ] Demonstrate at least two held-out protocols without RTL changes.
-- [ ] Add formal properties, randomized tests and gate-level simulation.
-- [ ] Complete architecture, ISA, verification and AI-usage write-ups.
-- [ ] Produce a final passing GDS and Tiny Tapeout precheck.
-- [ ] Submit by January 18, 2027.
+- [x] Implement and physically measure the selected complete candidate (4-tile elastic-bank v2 cluster).
+- [x] Freeze the ISA and host-loading interface.
+- [x] Implement assembler/compiler and disassembler.
+- [x] Demonstrate UART, SPI and I2C programs.
+- [x] Freeze RTL/ISA before held-out protocol evaluation.
+- [x] Demonstrate held-out protocols without RTL changes (**ARM SWD**, **CAN 2.0A**, **PS/2 RX** in RTL + GL; **1-Wire**, **JTAG `IDCODE`** in cycle model).
+- [x] Add formal properties, randomized tests and gate-level simulation.
+- [x] Complete architecture, ISA, verification and AI-usage write-ups (`README.md`, `docs/info.md`, `docs/verification.md`).
+- [x] Produce a final passing GDS and Tiny Tapeout precheck (`runs/repair16`).
+- [ ] Submit by January 18, 2027 (11:59 PM AoE) via the Jane Street submission form.
 
 ## Proposed schedule
 

@@ -46,7 +46,12 @@ for the model and RTL evidence.
 - [x] Prepare the public submission package:
   - RP2350 demo-board MSB-first Mode-0 SPI loader (`software/rp2350_loader.py` + unit tests).
   - Updated Tiny Tapeout datasheet (`docs/info.md`, passes `tt_tool.py --check-docs --pdk ihp-sg13cmos5l`), `README.md`, `software/README.md`, verification methodology, and AI-assisted workflow disclosure.
-- [ ] Push `main` to GitHub to trigger Tiny Tapeout CI (`gds`, full `ihp-sg13cmos5l.drc` KLayout precheck, `gl_test`, and `test`) and submit the final competition entry.
+- [x] Push `main` to GitHub to trigger Tiny Tapeout CI (`https://github.com/kashif/jane-street-protocol-emulator`): `docs`, `test`, and `architecture` passed on `c61a30b`; `gds` pipeline running.
+- [x] Close the full held-out protocol table and consolidate judge-facing docs:
+  - Added **1-Wire** (`27w`, open-drain reset/presence + 1 B write/read) and **IEEE 1149.1 JTAG TAP `IDCODE` read** (`36w`, exact 5×TLR → Shift-DR → Exit1-DR on bit 32) on the frozen v2 ISA with zero RTL changes (`modeled`).
+  - Added tested runnable 4-tile demo script (`software/demo_rp2350.py` + `software/tests/test_demo_rp2350.py`).
+  - Consolidated verification evidence, formal invariants, rejected alternatives, and known limits in `docs/verification.md`, and synced `JANE_STREET_PROTOCOL_EMULATOR.md`.
+- [ ] Submit `https://github.com/kashif/jane-street-protocol-emulator` via the Jane Street form before **January 18, 2027, 11:59 PM AoE** once `gds` CI turns green.
 
 ## Submission finish line
 

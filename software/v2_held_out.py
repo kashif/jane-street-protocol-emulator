@@ -272,3 +272,133 @@ def ps2_rx_v2(clk_pin: int = 0, data_pin: int = 1) -> list[int]:
     b.label("done")
     b.halt()
     return b.build()
+
+
+def onewire_reset_write_read(
+    *,
+    dq_pin: int = 0,
+    clocks_per_tick: int = 1,
+    reset_low_ticks: int = 48,
+    presence_wait_ticks: int = 7,
+    recovery_ticks: int = 41,
+    slot_low_ticks: int = 1,
+    slot_hold_ticks: int = 6,
+    slot_rec_ticks: int = 2,
+    read_sample_ticks: int = 2,
+) -> list[int]:
+    """Held-out 1-Wire open-drain reset/presence + 1-byte write + 1-byte read (frozen v2 ISA).
+
+    RX FIFO output:
+      - byte 0: raw sampled DQ mask during presence window (0x00 if target pulled low)
+      - byte 1: byte read LSB-first from target (only if a TX byte was queued)
+    """
+    dq = 1 << dq_pin
+    b = ProgramBuilder()
+    b.set_div(clocks_per_tick)
+    b.set_shift_cfg(msb_first=False, open_drain=True)
+
+    # Open-drain bus: output latch stays 0; OE=1 pulls low, OE=0 releases to pull-up.
+    b.set_out(0)
+    b.set_oe(dq)
+    b.delay(reset_low_ticks)
+    b.set_oe(0)
+    b.delay(presence_wait_ticks)
+    b.sample(dq)
+    b.mov_sample_to_rx()
+    b.push_rx()
+    b.delay(recovery_ticks)
+
+    # If TX FIFO is empty, stop after presence detect.
+    b.jmp("done", JmpCond.TX_EMPTY)
+    b.load_tx()
+
+    # Write 8 bits LSB-first (open-drain shift_out: 0 drives low, 1 releases high).
+    b.set_loop(8, reg=0)
+    b.label("wr_loop")
+    b.set_oe(dq, dur=slot_low_ticks)
+    b.shift_out(dq_pin, dur=slot_hold_ticks)
+    b.set_oe(0, dur=slot_rec_ticks)
+    b.loop_jnz("wr_loop", reg=0)
+
+    # Read 8 bits LSB-first.
+    b.set_loop(8, reg=0)
+    b.label("rd_loop")
+    b.set_oe(dq, dur=slot_low_ticks)
+    b.set_oe(0, dur=read_sample_ticks)
+    b.shift_in(dq_pin, dur=slot_hold_ticks)
+    b.delay(slot_rec_ticks)
+    b.loop_jnz("rd_loop", reg=0)
+    b.push_rx()
+
+    b.label("done")
+    b.set_oe(0)
+    b.halt()
+    return b.build()
+
+
+def jtag_read_idcode(
+    *,
+    tck_pin: int = 0,
+    tms_pin: int = 1,
+    tdi_pin: int = 2,
+    tdo_pin: int = 3,
+    clocks_per_tick: int = 1,
+    half_ticks: int = 2,
+) -> list[int]:
+    """Held-out IEEE 1149.1 JTAG TAP IDCODE reader on the frozen v2 ISA.
+
+    Walks: Test-Logic-Reset (5x TMS=1) -> Run-Test/Idle (0) -> Select-DR-Scan (1)
+    -> Capture-DR (0) -> Shift-DR (0), captures 32 bits LSB-first from TDO into
+    4 RX FIFO bytes, then returns through Exit1-DR (1) -> Update-DR (1) -> Run-Test/Idle (0).
+    """
+    tck, tms, tdi = 1 << tck_pin, 1 << tms_pin, 1 << tdi_pin
+    b = ProgramBuilder()
+    b.set_div(clocks_per_tick)
+    b.set_shift_cfg(msb_first=False, open_drain=False, sideset_open_drain=False)
+    b.set_out(0)
+    b.set_oe(tck | tms | tdi)
+
+    def tms_pulse(val: int) -> None:
+        base = tms if val else 0
+        b.set_out(base, dur=half_ticks)
+        b.set_out(base | tck, dur=half_ticks)
+
+    # 5 clocks TMS=1 guarantees Test-Logic-Reset (IEEE 1149.1 selects IDCODE).
+    b.set_loop(5, reg=0)
+    b.label("tlr_loop")
+    b.set_out(tms, dur=half_ticks)
+    b.set_out(tms | tck, dur=max(1, half_ticks - 1))
+    b.loop_jnz("tlr_loop", reg=0)
+
+    # Navigate TLR -> RTI -> Select-DR-Scan -> Capture-DR -> Shift-DR.
+    for bit in (0, 1, 0, 0):
+        tms_pulse(bit)
+
+    # Shift in 31 bits LSB-first with TMS=0 (stays in Shift-DR), then the 32nd bit
+    # with TMS=1 to transition cleanly Shift-DR -> Exit1-DR (exact IEEE 1149.1).
+    b.set_loop(3, reg=1)
+    b.label("byte_loop")
+    b.set_loop(8, reg=0)
+    b.label("bit_loop")
+    b.set_out(0, dur=half_ticks)
+    b.shift_in(tdo_pin, dur=max(1, half_ticks - 1), clk_pin=tck_pin, clk_val=1)
+    b.loop_jnz("bit_loop", reg=0)
+    b.push_rx()
+    b.loop_jnz("byte_loop", reg=1)
+
+    b.set_loop(7, reg=0)
+    b.label("last_byte_loop")
+    b.set_out(0, dur=half_ticks)
+    b.shift_in(tdo_pin, dur=max(1, half_ticks - 1), clk_pin=tck_pin, clk_val=1)
+    b.loop_jnz("last_byte_loop", reg=0)
+    # 32nd bit sampled on rising TCK while TMS=1 moves Shift-DR -> Exit1-DR.
+    b.set_out(tms, dur=half_ticks)
+    b.shift_in(tdo_pin, dur=half_ticks, clk_pin=tck_pin, clk_val=1)
+    b.push_rx()
+
+    # Exit1-DR -> Update-DR -> Run-Test/Idle, then release pins.
+    for bit in (1, 0):
+        tms_pulse(bit)
+    b.set_oe(0)
+    b.halt()
+    return b.build()

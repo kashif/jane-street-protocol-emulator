@@ -14,7 +14,13 @@ from software.v2_examples import (
     ws2812b_fifo_driver,
 )
 from software.ps2 import receive_frame as v1_ps2
-from software.v2_held_out import can_nrz_stuffed_tx, ps2_rx_v2, swd_read
+from software.v2_held_out import (
+    can_nrz_stuffed_tx,
+    jtag_read_idcode,
+    onewire_reset_write_read,
+    ps2_rx_v2,
+    swd_read,
+)
 
 
 @dataclass(frozen=True)
@@ -84,6 +90,20 @@ def build_scorecard() -> list[ScorecardRow]:
             f"{len(can_nrz_stuffed_tx())} words (single 64w bank, 0 RTL changes)",
             "Cannot dynamically stuff FIFO stream",
             "Zero-jitter 1 Mbps open-drain NRZ stuffing",
+        ),
+        ScorecardRow(
+            "[Held-out] 1-Wire reset/presence + 1B wr/rd",
+            "Partial (no dynamic open-drain presence branch)",
+            f"{len(onewire_reset_write_read())} words (single 32w bank, 0 RTL changes)",
+            "No open-drain shift or presence capture",
+            "Open-drain reset/presence + LSB write/read",
+        ),
+        ScorecardRow(
+            "[Held-out] JTAG TAP IDCODE read (IEEE 1149.1)",
+            "63 words (fixed 1-byte limit)",
+            f"{len(jtag_read_idcode())} words (single 64w bank, 0 RTL changes)",
+            "Near 64w limit on arbitrary 32-bit shift",
+            "5x TLR -> Shift-DR -> 32-bit TDO -> Exit1-DR",
         ),
     ]
 
